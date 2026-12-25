@@ -1,3 +1,4 @@
-# Made by make_test_audio.py
+# Made by the scripts
 test_audio/
+results/
 __pycache__/

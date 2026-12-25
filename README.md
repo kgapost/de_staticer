@@ -2,7 +2,7 @@
 
 Remove static resonances from audio without hurting the music.
 
-**Status:** the test audio and the measuring script are ready. There is no removal method yet, so the comparisons below are expectations, not test results.
+**Status:** the first removal method works on our test audio. See [First results](#first-results). The neural network and EEMD are not built yet, so the comparison table is still an expectation.
 
 ## The problem
 
@@ -27,12 +27,13 @@ Our main idea is to use **time**. A note's harmonics move when the note changes.
 
 ## Approaches we will try
 
-### 1. Persistence detector + matched cut (first)
+### 1. Persistence detector + matched cut (built: `still_peaks.py`)
 
 1. Split the audio into short time and frequency blocks.
-2. Find narrow peaks that stay at the same frequency across many different notes.
-3. Measure how far each peak rises above its neighbours.
-4. Cut only that extra amount, or subtract the tone if it is an added tone.
+2. Find tones that are always there with the same level. Subtract them.
+3. Compare each harmonic with its neighbours at the same moment, over many different notes. Do the same for the quiet background between the harmonics.
+4. If several notes agree that one frequency is always too loud, apply an exactly opposite EQ there.
+5. If the audio is one long note, do not cut any resonance. There is no way to be sure.
 
 Finding the peaks needs a few seconds of audio. After that, the cuts can run with very little delay.
 
@@ -67,6 +68,34 @@ Wow and flutter does not remove the problem. It turns a steady ring into a wobbl
 - **Real-time networks exist.** [DeepFilterNet](https://arxiv.org/abs/2305.08227), made for speech, runs in real time on a laptop CPU with 40 ms of delay. That is fine for mixing, but too much for playing live.
 - **Real-time EMD exists too.** [Online EMD](https://sigport.org/documents/online-empirical-mode-decomposition) works on a sliding window. We have not found a ready real-time EEMD for audio.
 
+## First results
+
+Scores of `still_peaks.py` on the test audio. "Do nothing" always scores 0 for `removed`.
+
+| Case | Problem removed (dB) | Music lost nearby (dB) | What it found |
+|---|---|---|---|
+| Clean music (all three) | - | - | Nothing, and it changed nothing |
+| Riff, tones | 22.5 | -35.1 | 3 of 3 |
+| Riff, resonances | 4.7 | -23.2 | 2 of 3 |
+| Riff, both | 7.7 | -24.0 | 5 of 6 |
+| Chords, tones | 43.9 | -44.4 | 3 of 3 |
+| Chords, resonances | 22.8 | -20.0 | 3 of 3 |
+| Chords, both | 25.9 | -24.1 | 6 of 6 |
+| Long note, tones | 14.3 | -10.5 | 3 of 3 |
+| Long note, resonances | 0.0 | -65.2 | 0 of 3 (left alone on purpose) |
+| Resonances before the amp | 0 to 2 | about -20 | Finds some, but cannot repair them |
+
+One missed problem limits the `removed` score to about 5 dB, even if the other two are fixed well.
+
+What does not work well yet:
+
+- It misses many resonances, mostly low or weak ones. It does not look for any below 500 Hz.
+- The width of a cut is only a rough estimate. Sometimes it is too wide and also turns down some music.
+- It needs different notes. Twelve seconds is short, and more music should help.
+- It only finds tones that never change in level or pitch.
+- It reads the whole file first, so it is not a real-time plugin yet. The cuts themselves add no delay.
+- It has only been tested on sound made by code. We still need real amp recordings.
+
 ## How we will compare them
 
 We add known resonances to clean audio, so we know the right answer. Then we check:
@@ -83,11 +112,14 @@ You need Python and NumPy.
 ```
 python make_test_audio.py        # makes the audio in test_audio/
 python measure.py                # scores "do nothing", the starting point
-python measure.py my_results/    # scores your processed files
+python still_peaks.py            # cleans the test audio into results/still_peaks/
+python measure.py results/still_peaks/    # scores the cleaned files
 python -m unittest               # checks the scores themselves (takes a few minutes)
 ```
 
-To score any tool, even a plugin in a DAW, process the files in `test_audio/` and save the results in another folder **with the same file names**, at 48 kHz.
+To clean your own WAV files, use `python still_peaks.py my_audio/ my_output/`. The output is mono for now.
+
+To score any other tool, even a plugin in a DAW, process the files in `test_audio/` and save the results in another folder **with the same file names**, at 48 kHz. Then run `python measure.py` with that folder.
 
 There are three clean sounds: a moving riff, power chords and one long held note. Each comes in five versions:
 
@@ -120,7 +152,7 @@ The guitar and amp sounds are made by code. They are good for comparing methods,
 ## Plan
 
 1. ~~Build the test audio and the measurements.~~ Done.
-2. Build approach 1 as the baseline.
+2. ~~Build approach 1 as the baseline.~~ Done. Next, test it on real recordings and against soothe.
 3. Try EEMD on the same test audio.
 4. Train a small network that controls the cuts.
 5. Turn the winner into a real-time plugin.
