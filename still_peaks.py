@@ -23,22 +23,25 @@ from wav import read_wav, write_wav
 WINDOW = 4096
 HOP = 1024
 MIN_SECONDS = 2  # shorter audio does not have enough notes to compare
-LOW, HIGH = 300.0, 6000.0  # where we look for problems, in Hz
+LOW, HIGH = 200.0, 9000.0  # where we look for problems, in Hz
 
 SAME_NOTE = 0.5  # moving notes score below 0.2 here, one long note above 0.9
 
 # Tones
 TONE_PEAK_DB = 10.0  # how far a tone must stand out in the quiet moments
 TONE_PRESENT = 0.9  # share of the time it must be there
-TONE_CHANGE = 0.4  # how much its level and phase may differ between moments
+TONE_CHANGE = 0.3  # how much its level and phase may differ between moments
 MIN_TONE_DB = -60.0  # quieter than this, next to the music, is not worth touching
-MAX_CANDIDATES = 12
+MAX_CANDIDATES = 20
 
 # Resonances
+HIGHEST_RESONANCE = 6000.0
 LOWEST_RESONANCE = 500.0  # below this, the harmonics of repeated notes look the same
-MIN_GAIN_DB = 6.0
+MIN_GAIN_DB = 7.0
 MIN_NOTES = 3  # this many different harmonics must agree
 MIN_FIT = 0.25  # share of the evidence near the peak that the cut must explain
+MIN_EACH_DB = 1.0
+MAX_GAIN_DB = 21.0  # more than this is not a believable resonance
 MIN_EVIDENCE_DB = 4.0  # clean music rarely reaches this
 NARROWEST_HZ = 15.0  # narrower than this looks like a repeated note
 MAX_RESONANCES = 8
@@ -75,6 +78,14 @@ def is_one_long_note(x, sr):
 
 # ---------- added tones ----------
 
+def loudness_curve(x, sr):
+    """How loud the audio is from moment to moment (average 1)."""
+    m = int(0.1 * sr)
+    total = np.cumsum(np.pad(x**2, (m // 2 + 1, m - m // 2 - 1)))
+    curve = np.sqrt(np.maximum(total[m - 1 :] - np.pad(total, (1, 0))[: -m], 0)[: len(x)])
+    return curve / (np.sqrt(np.mean(curve**2)) + 1e-12)
+
+
 def steady_peaks(x, sr, one_long_note):
     """Narrow peaks that are always there, or stand out when the music pauses.
 
@@ -91,25 +102,28 @@ def steady_peaks(x, sr, one_long_note):
                 height = spectrum[i] - np.median(spectrum[max(0, i - 24) : i + 25])
                 if height > TONE_PEAK_DB:
                     found.append((height, i))
-        return sorted(found, reverse=True)
-
-    def always_there(i, loudness):
-        return np.mean(level[:, i - 1 : i + 2].max(axis=1) > loudness - 6) > TONE_PRESENT
+        return sorted(found, reverse=True)[:MAX_CANDIDATES]
 
     # A few loud tones do not change this level, but the many harmonics of a note do.
     fullness = np.percentile(level[:, (freqs > 100) & (freqs < 5000)], 80, axis=1)
     order = np.argsort(fullness)[: max(8, len(level) // 50)]
     quiet = np.median(level[order], axis=0)
+    # Some tones follow the loudness of the music. Relative to it, they are steady.
+    centres = np.minimum(np.arange(2, 2 + len(level)) * HOP, len(x) - 1)
+    loud = 20 * np.log10(loudness_curve(x, sr)[centres] + 1e-3)
+    relative = (level - loud[:, None])[loud > -30]
+
     if one_long_note:
         # In a real pause the pattern of the note is gone. In a fade-out it is still there.
         now, usual = harmonic_pattern(np.array([quiet, np.median(level, axis=0)]), sr)
-        sources = [quiet] if np.sum(now * usual) < SAME_NOTE else []
+        sources = [(level, quiet)] if np.sum(now * usual) < SAME_NOTE else []
     else:
-        sources = [quiet, np.percentile(level, 5, axis=0)]
+        sources = [(level, quiet)] + [(v, np.percentile(v, 5, axis=0)) for v in (level, relative)]
     bins = []
-    for spectrum in sources:
-        for _, i in peaks_of(spectrum)[:MAX_CANDIDATES]:
-            if always_there(i, spectrum[i]) and all(abs(i - j) > 2 for j in bins):
+    for values, spectrum in sources:
+        for _, i in peaks_of(spectrum):
+            present = np.mean(values[:, i - 1 : i + 2].max(axis=1) > spectrum[i] - 6)
+            if present > TONE_PRESENT and all(abs(i - j) > 2 for j in bins):
                 bins.append(i)
     return [freqs[i] for i in bins]
 
@@ -118,8 +132,11 @@ def cut_in_frames(x):
     return np.lib.stride_tricks.sliding_window_view(x, WINDOW)[:: WINDOW // 8] * np.hanning(WINDOW)
 
 
-def fit_tone(frames, sr, freq):
-    """Exact frequency, level and phase of a constant tone near freq, or None."""
+def fit_tone(frames, curve, sr, freq):
+    """Exact frequency, level and phase of a tone near freq, or None.
+
+    Its level is either constant, or it follows the loudness curve of the music.
+    """
     n = np.arange(WINDOW)
     times = np.arange(len(frames)) * (WINDOW // 8) / sr
     bin_hz = sr / WINDOW
@@ -133,40 +150,54 @@ def fit_tone(frames, sr, freq):
     noise = np.sum(np.abs(heard[:, 1:]) ** 2, axis=1)
     weight = 1 / (noise + 1e-3 * np.median(noise) + 1e-20)
     weight /= weight.sum()
-    offset = 0.0
-    for reach, step in ((bin_hz, 0.02), (0.03, 0.001)):
-        tries = offset + np.arange(-reach, reach + step, step)
-        strength = np.abs(np.exp(-2j * np.pi * np.outer(tries, times)) @ (weight * z))
-        offset = tries[np.argmax(strength)]
-    z = z * np.exp(-2j * np.pi * offset * times)
-    amplitude = np.sum(weight * z)
-    # Every second must tell the same story: odd and even seconds are measured apart.
     odd = times.astype(int) % 2 == 1
-    halves = [np.sum(weight[m] * z[m]) / np.sum(weight[m]) for m in (odd, ~odd)]
-    present = np.mean(np.abs(z) > 0.5 * np.abs(amplitude))
-    if present < TONE_PRESENT or abs(halves[0] - halves[1]) > TONE_CHANGE * abs(amplitude):
-        return None
-    return {"type": "tone", "freq": float(freq + offset), "level": float(2 * abs(amplitude)),
-            "phase": float(np.angle(amplitude))}
+    best = None
+    for follow in (False, True):
+        shape = curve[(times * sr).astype(int) + WINDOW // 2] if follow else np.ones(len(z))
+        pull = weight * shape * z
+        offset = 0.0
+        for reach, step in ((bin_hz, 0.02), (0.03, 0.001)):
+            tries = offset + np.arange(-reach, reach + step, step)
+            strength = np.abs(np.exp(-2j * np.pi * np.outer(tries, times)) @ pull)
+            offset = tries[np.argmax(strength)]
+        turned = z * np.exp(-2j * np.pi * offset * times)
+
+        def level_of(m):
+            return np.sum((weight * shape * turned)[m]) / (np.sum((weight * shape**2)[m]) + 1e-30)
+
+        amplitude = level_of(slice(None))
+        miss = np.sum(weight * np.abs(turned - amplitude * shape) ** 2)
+        # Every second must tell the same story: odd and even seconds are measured apart.
+        same = abs(level_of(odd) - level_of(~odd)) < TONE_CHANGE * abs(amplitude)
+        present = np.mean(np.abs(turned) > 0.5 * np.abs(amplitude) * shape) > TONE_PRESENT
+        if same and present and (best is None or miss < best[0]):
+            best = (miss, {"type": "tone", "freq": float(freq + offset), "follow": follow,
+                           "level": float(2 * abs(amplitude)), "phase": float(np.angle(amplitude))})
+    return best and best[1]
 
 
-def tone_wave(tone, length, sr):
-    t = np.arange(length) / sr
-    return tone["level"] * np.cos(2 * np.pi * tone["freq"] * t + tone["phase"])
+def tone_wave(tone, curve, sr):
+    wave = tone["level"] * np.cos(2 * np.pi * tone["freq"] * np.arange(len(curve)) / sr + tone["phase"])
+    return wave * curve if tone["follow"] else wave
 
 
 def find_tones(x, sr, one_long_note):
+    """Return (tones, audio without them)."""
+    curve = loudness_curve(x, sr)
     frames = cut_in_frames(x)
     audible = np.sqrt(2 * np.mean(x**2)) * 10 ** (MIN_TONE_DB / 20)
-    tones = [t for t in (fit_tone(frames, sr, f) for f in steady_peaks(x, sr, one_long_note))
+    tones = [t for t in (fit_tone(frames, curve, sr, f) for f in steady_peaks(x, sr, one_long_note))
              if t and t["level"] > audible]
     # Measure each one again with the others taken away.
+    waves = [tone_wave(t, curve, sr) for t in tones]
+    rest = x - sum(waves) if waves else x
     for i, tone in enumerate(tones):
-        others = [t for t in tones if t is not tone]
-        if others:
-            rest = x - sum(tone_wave(t, len(x), sr) for t in others)
-            tones[i] = fit_tone(cut_in_frames(rest), sr, tone["freq"]) or tone
-    return tones
+        again = fit_tone(cut_in_frames(rest + waves[i]), curve, sr, tone["freq"])
+        if again:
+            tones[i], new = again, tone_wave(again, curve, sr)
+            rest = rest + waves[i] - new
+            waves[i] = new
+    return tones, rest
 
 
 # ---------- resonances ----------
@@ -203,15 +234,17 @@ def collect_evidence(x, sr):
         average = (total[last] - total[first]) / np.maximum(near, 1)
         background.append(np.where(between & (near > 8), row - average, np.nan))
 
-        p = p[(freqs[p] > 80) & (freqs[p] < HIGH * 1.3)]
+        p = p[(freqs[p] > 80) & (freqs[p] < HIGHEST_RESONANCE * 1.3)]
         if not loud or len(p) < 6:
             continue
         a, b, c = row[p - 1], row[p], row[p + 1]
         shift = 0.5 * (a - c) / (a - 2 * b + c)
         f, v = (p + shift) * sr / WINDOW, b - 0.25 * (a - c) * shift
         distance = np.abs(np.log2(f[:, None] / f[None]))
-        others = np.where((distance < 0.5) & (distance > 0.04), v[None], np.nan)
-        enough = np.sum(~np.isnan(others), axis=1) >= 3
+        # Small random peaks in the noise are not harmonics. Leave them out.
+        real = v > np.max(np.where(distance < 0.5, v[None], -np.inf), axis=1) - 25
+        others = np.where((distance < 0.5) & (distance > 0.04) & real, v[None], np.nan)
+        enough = real & (np.sum(~np.isnan(others), axis=1) >= 3)
         harmonic_f.append(f[enough])
         harmonic_v.append(v[enough] - np.nanmedian(others[enough], axis=1))
 
@@ -253,7 +286,7 @@ def fit_resonance(clues, centres, gains, qs):
         if notes < MIN_NOTES or len(usable) == 0:
             continue
         gain, q = (m.reshape(-1, 1) for m in np.meshgrid(gains, usable))
-        before = after = 0.0
+        before, parts = 0.0, []
         for (f, v), m, shape in zip(clues, near, (peak_shape, seen_shape)):
             if not m.any():
                 continue
@@ -261,9 +294,11 @@ def fit_resonance(clues, centres, gains, qs):
             # Points near the centre matter most. Both clues weigh the same.
             weight = 1 / (1 + (distance / 0.02) ** 2)
             weight /= weight.sum()
-            before = before + np.sum(weight * np.abs(v[m]), axis=1)
-            after = after + np.sum(weight * np.abs(v[m] - shape(distance, gain, q)), axis=1)
-        saved = before - after
+            now = np.sum(weight * np.abs(v[m]), axis=1)
+            before = before + now
+            parts.append(now - np.sum(weight * np.abs(v[m] - shape(distance, gain, q)), axis=1))
+        # Both clues must agree. One loud clue alone is not enough.
+        saved = np.where(np.min(parts, axis=0) > MIN_EACH_DB, np.sum(parts, axis=0), 0)
         i = np.argmax(saved)
         if best is None or saved[i] > best[0]:
             best = (float(saved[i]), float((saved / before)[i]), float(freq),
@@ -276,7 +311,7 @@ def find_resonances(x, sr):
         warnings.simplefilter("ignore", RuntimeWarning)  # empty groups are expected
         clues = collect_evidence(x, sr)
     found, tried = [], []
-    everywhere = np.exp(np.arange(np.log(LOWEST_RESONANCE), np.log(HIGH), 0.006))
+    everywhere = np.exp(np.arange(np.log(LOWEST_RESONANCE), np.log(HIGHEST_RESONANCE), 0.006))
     while len(found) < MAX_RESONANCES and len(tried) < 3 * MAX_RESONANCES:
         centres = [f for f in everywhere if all(abs(np.log(f / t)) > 0.03 for t in tried)]
         rough = fit_resonance(clues, centres, np.array([6.0, 10, 14, 18]), np.array([10.0, 20, 40]))
@@ -287,7 +322,7 @@ def find_resonances(x, sr):
             clues, freq * np.exp(np.arange(-0.012, 0.0121, 0.001)),
             np.arange(max(3.0, gain - 5), gain + 6), q * 1.15 ** np.arange(-6, 7.0))
         tried.append(freq)
-        if gain >= MIN_GAIN_DB and share >= MIN_FIT:
+        if MIN_GAIN_DB <= gain <= MAX_GAIN_DB and share >= MIN_FIT:
             found.append({"type": "resonance", "freq": freq, "gain_db": gain, "q": q})
             clues = [(f, v - shape(np.log(f / freq), np.array(gain), np.array(q)))
                      for (f, v), shape in zip(clues, (peak_shape, seen_shape))]
@@ -301,9 +336,7 @@ def clean_up(x, sr):
     if len(x) < MIN_SECONDS * sr or not np.any(x):
         return x, []
     one_long_note = is_one_long_note(x, sr)
-    tones = find_tones(x, sr, one_long_note)
-    for tone in tones:
-        x = x - tone_wave(tone, len(x), sr)
+    tones, x = find_tones(x, sr, one_long_note)
     resonances = [] if one_long_note else find_resonances(x, sr)
     if resonances:
         x = apply_resonances(x, resonances, sr, invert=True)

@@ -1,4 +1,6 @@
 # Made by the scripts
 test_audio/
 results/
+training_audio/
 __pycache__/
+.venv/

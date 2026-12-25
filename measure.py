@@ -1,13 +1,18 @@
-"""Score a removal method on the test audio.
+"""Score a removal method on the test audio with three numbers.
 
     python measure.py                 score "do nothing" (the starting point)
     python measure.py my_results/     score processed files with the same names
 
-What the numbers mean (all in dB):
-    removed   how much of the static problem is gone.  0 = nothing, higher is better.
-    lost      music cut away around the problem.       0 = all of it, lower is better.
-    damage    change to the music everywhere else.     0 = as loud as the music, lower is better.
-    delay     how late the output is, in ms. It is corrected before scoring.
+    removed   How much of the static problem can no longer be heard above the music, in %.
+              0 = nothing, 100 = all of it. Quiet moments count as much as loud ones,
+              because a quiet static tone disturbs most when the music is quiet.
+    lost      How much the music was turned down at the frequencies of the problem, in dB.
+              Lower is better. This catches methods that simply cut everything.
+    error     Everything that differs from the clean audio, compared with the music, in dB.
+              Lower is better. If it is higher than for "do nothing", the method did more
+              harm than good.
+
+A delay in the output is measured and corrected first.
 """
 import argparse
 import json
@@ -20,20 +25,16 @@ from wav import read_wav
 
 WINDOW = 4096
 HOP = 1024
-LIMIT_DB = 100.0  # perfect results are shown as this, not as infinity
+QUIETEST_DB = 80.0  # sound this far below the loudest music is not heard
+SPOT_DB = 3.0  # a spot is a moment and frequency where the problem is this much too loud
+MUSIC_DB = 50.0  # music this far below the loudest music still counts as music
 MAX_DELAY_S = 1.0
 
 
-def spectrum(x):
-    """Loudness of each short time and frequency block (time, frequency)."""
+def spectrogram_db(x):
     x = np.pad(x, WINDOW // 2)
     frames = np.lib.stride_tricks.sliding_window_view(x, WINDOW)[::HOP]
-    return np.abs(np.fft.rfft(frames * np.hanning(WINDOW), axis=1))
-
-
-def to_db(ratio):
-    limit = 10 ** (LIMIT_DB / 10)
-    return round(float(10 * np.log10(np.clip(ratio, 1 / limit, limit))), 6)
+    return 20 * np.log10(np.abs(np.fft.rfft(frames * np.hanning(WINDOW), axis=1)) + 1e-9)
 
 
 def find_delay(references, y, sr):
@@ -61,34 +62,26 @@ def align(y, delay, length):
     return np.pad(y, (0, max(0, length - len(y))))[:length]
 
 
-def score(clean, problem, output, zones, sr):
-    """Compare output with clean. zones: list of [low, high] Hz, or None for everywhere."""
+def score(clean, problem, output, sr):
+    """Return {"removed", "lost", "error", "delay_ms"}. The first two are None for clean files."""
     delay = find_delay((clean, problem), output, sr)
     output = align(output, delay, len(clean))
-    c, x, y = spectrum(clean), spectrum(problem), spectrum(output)
-    freqs = np.fft.rfftfreq(WINDOW, 1 / sr)
+    difference = np.sum((output - clean) ** 2) / np.sum(clean**2)
+    result = {"removed": None, "lost": None, "error": float(10 * np.log10(difference + 1e-10)),
+              "delay_ms": 1000 * delay / sr}
 
-    if zones is None:
-        masks = [np.ones(len(freqs), bool)]
-    else:
-        masks = [(freqs >= low) & (freqs <= high) for low, high in zones]
-    outside = ~np.any(masks, axis=0) if masks else np.ones(len(freqs), bool)
-
-    # "Too loud" is leftover problem. "Too quiet" is lost music. Keeping them
-    # apart stops a deep cut from getting a good score. Every zone counts equally.
-    left, lost = [], []
-    for m in masks:
-        start = np.sum(np.maximum(x[:, m] - c[:, m], 0) ** 2)
-        left.append(np.sum(np.maximum(y[:, m] - c[:, m], 0) ** 2) / start)
-        lost.append(np.sum(np.maximum(c[:, m] - y[:, m], 0) ** 2) / np.sum(c[:, m] ** 2))
-
-    result = {"removed": None, "lost": None, "damage": None, "delay_ms": 1000 * delay / sr}
-    if masks:
-        result["removed"] = 0.0 - to_db(np.mean(left))
-        result["lost"] = to_db(np.mean(lost))
-    if outside.any():
-        c_out, y_out = c[:, outside], y[:, outside]
-        result["damage"] = to_db(np.sum((y_out - c_out) ** 2) / np.sum(c_out**2))
+    c, x, y = spectrogram_db(clean), spectrogram_db(problem), spectrogram_db(output)
+    loudest = c.max()
+    heard = np.maximum(c, loudest - QUIETEST_DB)
+    spots = x - heard > SPOT_DB
+    if not spots.any():
+        return result
+    left = np.sum(np.maximum(y - heard, 0)[spots])
+    result["removed"] = float(100 * (1 - left / np.sum((x - heard)[spots])))
+    # Music at the frequencies where the problem lives, also while they overlap.
+    music = (c > loudest - MUSIC_DB) & (spots.mean(axis=0) > 0.05)
+    if music.any():
+        result["lost"] = float(np.mean(np.clip(c - y, 0, 60)[music]))
     return result
 
 
@@ -96,16 +89,21 @@ def score_folder(audio_dir, results_dir):
     """Yield (case, scores). Scores are None when the processed file is missing."""
     answers = json.loads((audio_dir / "answers.json").read_text(encoding="utf-8"))
     for case in answers:
-        path = results_dir / case["input_file"]
+        path = results_dir / f"{case['name']}.wav"
         if not path.exists():
             yield case, None
             continue
-        clean, sr = read_wav(audio_dir / case["clean_file"])
-        problem, _ = read_wav(audio_dir / case["input_file"])
+        clean, sr = read_wav(audio_dir / f"{case['clean_name']}.wav")
+        problem, _ = read_wav(audio_dir / f"{case['name']}.wav")
         output, output_sr = read_wav(path)
         if output_sr != sr:
             raise ValueError(f"{path}: sample rate is {output_sr}, expected {sr}")
-        yield case, score(clean, problem, output, case["zones"], sr)
+        yield case, score(clean, problem, output, sr)
+
+
+def average(scores, key):
+    values = [s[key] for s in scores if s[key] is not None]
+    return float(np.mean(values)) if values else None
 
 
 def main():
@@ -120,19 +118,24 @@ def main():
     if args.results and not args.results.is_dir():
         sys.exit(f"Folder not found: {args.results}")
 
-    def cell(value):
-        return f"{'-':>9}" if value is None else f"{value:9.1f}"
+    def row(name, s):
+        cells = "".join(f"{'-':>9}" if s[k] is None else f"{s[k]:9.1f}"
+                        for k in ("removed", "lost", "error", "delay_ms"))
+        print(f"{name:<20}{cells}")
 
-    missing = 0
-    print(f"{'case':<20}{'removed':>9}{'lost':>9}{'damage':>9}{'delay':>9}")
+    missing, groups = 0, {}
+    print(f"{'case':<20}{'removed%':>9}{'lost dB':>9}{'error dB':>9}{'delay ms':>9}")
     for case, s in score_folder(args.audio, args.results or args.audio):
-        name = case["name"] + (" *" if case["hard"] else "")
         if s is None:
             missing += 1
-            print(f"{name:<20}  file missing")
+            print(f"{case['name']:<20}  file missing")
         else:
-            print(f"{name:<20}" + "".join(map(cell, s.values())))
-    print("\n* hard case.  removed: higher is better.  lost, damage: lower is better.")
+            row(case["name"], s)
+            groups.setdefault(case["problem"], []).append(s)
+    print("\naverages")
+    for problem, scores in groups.items():
+        row(problem, {k: average(scores, k) for k in ("removed", "lost", "error", "delay_ms")})
+    print("\nremoved: higher is better.  lost, error: lower is better.")
     if missing:
         sys.exit(f"{missing} file(s) missing: these results are not complete.")
 

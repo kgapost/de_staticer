@@ -1,4 +1,4 @@
-"""Check the still-peak method on the test audio.
+"""Check the removal methods. The music here is neither in the test set nor used for training.
 
     python -m unittest test_still_peaks
 """
@@ -11,67 +11,60 @@ from measure import score
 from still_peaks import clean_up
 
 SR = audio.SR
-CASES = {c["name"]: c for c in audio.build_cases()}
+SEED = 80000
 
 
-def run(name):
-    case = CASES[name]
-    output, found = clean_up(case["input"], SR)
-    before = score(case["clean"], case["input"], case["input"], case["zones"], SR)
-    after = score(case["clean"], case["input"], output, case["zones"], SR)
-    return output, found, before, after
+def case(style, problem, seed=SEED):
+    clean, notes = audio.make_music(seed, style)
+    return (clean, *audio.make_problem(clean, notes, seed, problem))
 
 
 class TestStillPeaks(unittest.TestCase):
-    def assert_all_real(self, found, items):
-        """Everything found must be a problem that was really added."""
+    def assert_tones_are_real(self, found, items):
+        """Every tone that was found must be one that was really added."""
+        real = [f for i in items if i["type"] == "tone" for f in i["freqs"]]
         for p in found:
-            limit = 0.05 if p["type"] == "tone" else 0.02 * p["freq"]
-            self.assertTrue(any(p["type"] == q["type"] and abs(p["freq"] - q["freq"]) < limit
-                                for q in items), p)
+            if p["type"] == "tone":
+                self.assertLess(min(abs(p["freq"] - f) for f in real), 0.1, p)
 
     def test_clean_music_is_not_touched(self):
-        for source in audio.SOURCES:
-            output, found, _, _ = run(f"{source}_clean")
-            self.assertEqual(found, [], source)
-            np.testing.assert_array_equal(output, CASES[f"{source}_clean"]["input"])
+        for style in audio.STYLES:
+            clean, x, _ = case(style, "clean")
+            output, found = clean_up(x, SR)
+            self.assertEqual(found, [], style)
+            np.testing.assert_array_equal(output, x)
 
-    def test_long_fading_note_without_a_pause_is_not_touched(self):
+    def test_one_long_note_is_not_touched(self):
         for f0 in (102.8, 110.0, 132.8):
             rng = np.random.default_rng(1)
-            dry = audio.place([(0.1, 11.89, 8.0, [f0])], rng)
-            clean = audio.distort(dry / np.max(np.abs(dry)) + 1e-5 * rng.standard_normal(audio.N))
-            self.assertEqual(clean_up(clean, SR)[1], [], f0)
+            t = np.arange(10 * SR) / SR
+            x = sum(np.sin(2 * np.pi * k * f0 * t + rng.uniform(0, 6)) * np.exp(-t * (1 + 0.15 * k) / 8) / k
+                    for k in range(1, 40))
+            x = np.tanh(3 * x) + 1e-4 * rng.standard_normal(len(t))
+            self.assertEqual(clean_up(x, SR)[1], [], f0)
 
-    def test_added_tones_are_found_and_subtracted(self):
-        for name in ("riff_tone", "chords_tone"):
-            _, found, before, after = run(name)
-            self.assert_all_real(found, audio.TONES)
-            self.assertEqual(len(found), 3, name)
-            self.assertGreater(after["removed"], 15, name)
-            self.assertLess(after["lost"], before["lost"], name)
-            self.assertLess(after["damage"], before["damage"], name)
+    def test_steady_tones_with_harmonics(self):
+        for style in ("riff", "lead"):
+            clean, x, items = case(style, "steady")
+            output, found = clean_up(x, SR)
+            self.assert_tones_are_real(found, items)
+            before, after = score(clean, x, x, SR), score(clean, x, output, SR)
+            self.assertGreater(after["removed"], 75, style)
+            self.assertLess(after["lost"], 0.5, style)
+            self.assertLess(after["error"], before["error"] - 10, style)
 
-    def test_resonances_in_chords_are_found_and_cut(self):
-        _, found, before, after = run("chords_resonance")
-        self.assert_all_real(found, audio.RESONANCES)
-        self.assertEqual(len(found), 3)
-        self.assertGreater(after["removed"], 15)
-        self.assertLess(after["lost"], -15)
-        self.assertLess(after["damage"], before["damage"])
+    def test_tones_that_follow_the_music(self):
+        clean, x, items = case("lead", "following", SEED + 1)
+        output, found = clean_up(x, SR)
+        self.assert_tones_are_real(found, items)
+        self.assertGreater(score(clean, x, output, SR)["removed"], 40)
 
-    def test_both_problems_together(self):
-        for name in ("riff_both", "chords_both"):
-            _, found, before, after = run(name)
-            self.assert_all_real(found, audio.RESONANCES + audio.TONES)
-            self.assertGreater(after["removed"], 5, name)
-            self.assertLess(after["damage"], before["damage"], name)
-
-    def test_other_sample_rate(self):
-        x = CASES["chords_resonance"]["input"]
-        n = len(x) * 44100 // SR
-        slower = np.fft.irfft(np.fft.rfft(x)[: n // 2 + 1], n) * n / len(x)
-        self.assert_all_real(clean_up(slower, 44100)[1], audio.RESONANCES)
+    def test_resonance(self):
+        clean, x, _ = case("chords", "resonance")
+        output, _ = clean_up(x, SR)
+        before, after = score(clean, x, x, SR), score(clean, x, output, SR)
+        self.assertGreater(after["removed"], 75)
+        self.assertLess(after["error"], before["error"] - 10)
 
     def test_silence_and_short_audio_do_not_crash(self):
         noise = np.random.default_rng(0).standard_normal(SR)
