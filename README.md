@@ -2,7 +2,7 @@
 
 Remove static resonances from audio without hurting the music.
 
-**Status:** planning. There is no code yet, and the comparisons below are expectations, not test results.
+**Status:** the test audio and the measuring script are ready. There is no removal method yet, so the comparisons below are expectations, not test results.
 
 ## The problem
 
@@ -76,6 +76,42 @@ We add known resonances to clean audio, so we know the right answer. Then we che
 3. Speed and delay.
 4. Blind listening tests, including against soothe.
 
+### Try it
+
+You need Python and NumPy.
+
+```
+python make_test_audio.py        # makes the audio in test_audio/
+python measure.py                # scores "do nothing", the starting point
+python measure.py my_results/    # scores your processed files
+python -m unittest               # checks the scores themselves (takes a few minutes)
+```
+
+To score any tool, even a plugin in a DAW, process the files in `test_audio/` and save the results in another folder **with the same file names**, at 48 kHz.
+
+There are three clean sounds: a moving riff, power chords and one long held note. Each comes in five versions:
+
+| Version | What was added |
+|---|---|
+| `clean` | Nothing. A good method leaves it alone. |
+| `tone` | Three constant tones |
+| `resonance` | Three narrow resonances after the amp |
+| `both` | The tones and the resonances |
+| `before_amp` | The resonances before the distortion (hard case) |
+
+The scores are in dB:
+
+| Score | Meaning | Better |
+|---|---|---|
+| `removed` | How much of the problem is gone. 0 means nothing. | Higher |
+| `lost` | Music cut away around the problem. 0 means all of it. | Lower |
+| `damage` | Change to the music everywhere else. | Lower |
+| `delay` | How late the output is, in ms. It is corrected before scoring. | Lower |
+
+Always read `removed` and `lost` together. Deleting the whole area removes the problem, but it also deletes the music. Compare with the "do nothing" scores too, because the problems themselves already change the sound a little.
+
+The guitar and amp sounds are made by code. They are good for comparing methods, but we still need real recordings.
+
 ## Known hard cases
 
 - **A long held note at the same frequency as the resonance.** From a short clip, nobody can tell them apart. We need to hear other notes too.
@@ -83,7 +119,7 @@ We add known resonances to clean audio, so we know the right answer. Then we che
 
 ## Plan
 
-1. Build the test audio and the measurements.
+1. ~~Build the test audio and the measurements.~~ Done.
 2. Build approach 1 as the baseline.
 3. Try EEMD on the same test audio.
 4. Train a small network that controls the cuts.
