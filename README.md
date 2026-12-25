@@ -1,0 +1,90 @@
+# de_staticer
+
+Remove static resonances from audio without hurting the music.
+
+**Status:** planning. There is no code yet, and the comparisons below are expectations, not test results.
+
+## The problem
+
+Some audio, such as the output of VST guitar amps, has narrow frequencies that ring or whistle. The notes move, but these frequencies stay in the same place. That is why they sound "static".
+
+They are hard to remove because they often overlap with the notes. If you cut the whole frequency area, you also cut useful sound.
+
+"Static" can mean two different things, and each needs a different fix:
+
+| Type | What happens | Best kind of fix |
+|---|---|---|
+| **Added tone** | A whine or hum sits on top of the signal, even when nobody plays. | Estimate the tone and subtract it. |
+| **Resonance** | The amp or cabinet boosts a narrow frequency. It is loud only when the notes excite it. | Turn that frequency down by the same amount it was boosted. |
+
+## Why not just use EQ?
+
+- **Static EQ** cuts all the time. This works well for a resonance that never changes, if the cut matches the boost exactly. It works badly if the cut is too deep, or if there is an added tone under the notes. Finding many exact cuts by hand is also slow.
+- **Dynamic EQ** cuts only when the frequency gets loud, but a loud note can trigger it too.
+- **Resonance suppressors** such as soothe2 and soothe3 find and reduce peaks automatically. They are the ones to beat.
+
+Our main idea is to use **time**. A note's harmonics move when the note changes. A static resonance does not. So we look for narrow peaks that stay in place while the music moves.
+
+## Approaches we will try
+
+### 1. Persistence detector + matched cut (first)
+
+1. Split the audio into short time and frequency blocks.
+2. Find narrow peaks that stay at the same frequency across many different notes.
+3. Measure how far each peak rises above its neighbours.
+4. Cut only that extra amount, or subtract the tone if it is an added tone.
+
+Finding the peaks needs a few seconds of audio. After that, the cuts can run with very little delay.
+
+### 2. Neural network
+
+Train a network on pairs of audio:
+
+- **Target:** clean, moving notes with harmonics and a little noise.
+- **Input:** the same audio with static problems added after the distortion.
+
+The input must include **both** types: added sine tones and narrow resonant filters. With only constant sine tones, the network would mostly learn to remove hum. We also need real guitar and amp recordings, not only synthetic sound.
+
+The network can output clean audio directly, or it can only control the cuts from approach 1. We will start with the second option, because it is less likely to create strange sounds.
+
+### 3. EEMD (experiment)
+
+EEMD splits a signal into layers, from fast to slow movement. The idea is to find the layer with the resonance, then remove it or make it less static with wow and flutter, and add the layers back together.
+
+The main risk is that EEMD does not make one layer per resonance. Tones that are close in frequency [end up in the same layer](https://arxiv.org/abs/1709.05547), so notes and resonance can stay mixed. EEMD is also slow, because it repeats the split many times with added noise.
+
+Wow and flutter does not remove the problem. It turns a steady ring into a wobbling one. It may still sound nicer, so we will test it as an optional effect with every approach.
+
+## Expected comparison
+
+| | Persistence + cut | Neural network | EEMD |
+|---|---|---|---|
+| **Sound quality** | Good, predictable | Possibly the best, if the training data is good | Risk of damaging the notes |
+| **Accuracy** | High for resonances that stay fixed | Best chance in difficult overlaps | Low when frequencies are close |
+| **Speed** | Fastest | Medium, and needs training | Slowest |
+| **Real time** | Yes | Yes, with a small network | Not practical for now |
+
+- **Real-time networks exist.** [DeepFilterNet](https://arxiv.org/abs/2305.08227), made for speech, runs in real time on a laptop CPU with 40 ms of delay. That is fine for mixing, but too much for playing live.
+- **Real-time EMD exists too.** [Online EMD](https://sigport.org/documents/online-empirical-mode-decomposition) works on a sliding window. We have not found a ready real-time EEMD for audio.
+
+## How we will compare them
+
+We add known resonances to clean audio, so we know the right answer. Then we check:
+
+1. How much of the resonance is gone.
+2. How much of the clean music was changed.
+3. Speed and delay.
+4. Blind listening tests, including against soothe.
+
+## Known hard cases
+
+- **A long held note at the same frequency as the resonance.** From a short clip, nobody can tell them apart. We need to hear other notes too.
+- **A resonance before the distortion.** The distortion spreads it into new frequencies that move with the notes, so a simple cut cannot undo it.
+
+## Plan
+
+1. Build the test audio and the measurements.
+2. Build approach 1 as the baseline.
+3. Try EEMD on the same test audio.
+4. Train a small network that controls the cuts.
+5. Turn the winner into a real-time plugin.
