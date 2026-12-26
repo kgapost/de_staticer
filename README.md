@@ -110,7 +110,7 @@ You need Git and Python 3.10 to 3.13 on Windows or Linux. (On a Mac, change `tor
 **1. Get the code and install**
 
 ```
-git clone -b compare-methods https://github.com/kgapost/de_staticer.git
+git clone https://github.com/kgapost/de_staticer.git
 cd de_staticer
 python -m venv .venv
 .venv\Scripts\activate
