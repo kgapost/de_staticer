@@ -45,6 +45,13 @@ class TestNeural(unittest.TestCase):
         torch.testing.assert_close(neural.to_audio(neural.to_spectrum(x), 30001), x,
                                    atol=1e-5, rtol=0)
 
+    @unittest.skipUnless(torch.cuda.is_available(), "needs a graphics card")
+    def test_graphics_card_gives_the_same_average(self):
+        for blocks in (1, 2, 281):
+            level = torch.randn(2, blocks, 8)
+            torch.testing.assert_close(neural.slow_average(level.cuda()).cpu(),
+                                       neural.slow_average(level), atol=1e-4, rtol=0)
+
     def test_networks_only_use_the_past(self):
         for kind in neural.KINDS:
             model = neural.load(kind)

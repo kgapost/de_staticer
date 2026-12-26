@@ -2,7 +2,7 @@
 
 Remove static tones and resonances from audio without hurting the music.
 
-**Status:** four methods are written in Python and can be compared on the same test audio. Two things are unfinished: **EEMD was only tried on one file**, and the **simple neural network needs a full training**. To continue on another PC, go to [Continue on another PC](#continue-on-another-pc). There is no VST code yet.
+**Status:** five methods are written in Python and compared on the same test audio. The best ones now remove most of the static and end up closer to the clean audio than doing nothing. Still missing: listening tests and real amp recordings. To continue on another PC, go to [Continue on another PC](#continue-on-another-pc). There is no VST code yet.
 
 ## The problem
 
@@ -27,10 +27,13 @@ Averages over 24 test files with a problem. "Harm to clean music" comes from 6 m
 | Method | Static removed (%) | Music lost (dB) | Error (dB) | Harm to clean music (dB) | Time for 10 s of audio | Near real time? |
 |---|---|---|---|---|---|---|
 | Do nothing | 0 | 0.4 | -19.0 | none | - | - |
-| Deep static EQ, told the exact frequencies | 80 | 6.8 | -12.7 | none | 0.18 s | Yes, no delay |
-| Still peaks (method 1) | 46 | 0.3 | -23.7 | -87.2 | 2.93 s | Partly: the cuts have no delay, but it must listen to the music first |
-| Simple neural network | 34 | 1.3 | -15.2 | -19.9 | 0.19 s | Yes, about 43 ms delay |
-| Elaborate neural network | 57 | 2.4 | -13.2 | -14.9 | 0.56 s | Yes, about 43 ms delay |
+| Deep static EQ, told the exact frequencies | 80 | 6.8 | -12.7 | none | 0.10 s | Yes, no delay |
+| Still peaks (method 1) | 46 | 0.3 | -23.7 | -87.2 | 2.18 s | Partly: the cuts have no delay, but it must listen to the music first |
+| EEMD, remove the still layer | 1 | 1.8 | -12.3 | -39.8 | 57 s | No, 6x too slow |
+| EEMD, wow and flutter on the still layer | -7 | 1.1 | -10.9 | -39.8 | 57 s | No, 6x too slow |
+| Simple neural network | 57 | 1.5 | -18.9 | -25.8 | 0.44 s | Yes, about 43 ms delay |
+| Elaborate neural network | 69 | 1.4 | -23.9 | -43.3 | 0.79 s | Yes, about 43 ms delay |
+| Still peaks, then the elaborate network | 76 | 1.0 | -23.6 | -39.0 | 2.86 s | Partly, like still peaks, plus the delay of the network |
 
 Static removed (%) / error (dB) for each kind of problem:
 
@@ -39,8 +42,11 @@ Static removed (%) / error (dB) for each kind of problem:
 | Do nothing | 0 / -26.5 | 0 / -24.7 | 0 / -9.9 | 0 / -14.9 |
 | Deep static EQ, told the exact frequencies | 89 / -12.0 | 91 / -11.4 | 57 / -17.3 | 82 / -10.2 |
 | Still peaks (method 1) | 61 / -38.7 | 33 / -25.4 | 25 / -12.6 | 63 / -18.1 |
-| Simple neural network | 42 / -18.5 | 35 / -18.5 | 14 / -10.2 | 44 / -13.7 |
-| Elaborate neural network | 64 / -14.4 | 52 / -14.2 | 46 / -11.6 | 64 / -12.7 |
+| EEMD, remove the still layer | 2 / -12.8 | -4 / -15.5 | -0 / -9.6 | 5 / -11.2 |
+| EEMD, wow and flutter on the still layer | -10 / -10.2 | -8 / -14.8 | -0 / -9.6 | -9 / -8.9 |
+| Simple neural network | 73 / -24.3 | 55 / -22.1 | 29 / -12.6 | 70 / -16.4 |
+| Elaborate neural network | 74 / -29.6 | 68 / -28.9 | 60 / -17.5 | 75 / -19.4 |
+| Still peaks, then the elaborate network | 81 / -29.2 | 71 / -26.7 | 64 / -18.6 | 85 / -19.9 |
 <!-- results:end -->
 
 How to read the table:
@@ -48,13 +54,13 @@ How to read the table:
 - **Static removed:** how much of the problem can no longer be heard above the music. Higher is better.
 - **Music lost:** how much the music was turned down at the frequencies of the problem. Lower is better.
 - **Error:** everything that differs from the clean audio. Lower is better. If it is higher than for "Do nothing", the method did more harm than good.
-- **Time:** on one core of a laptop processor (Intel i7-10510U).
+- **Time:** on one core of an Intel Xeon Silver 4216 processor.
 
 **Please note**
 
-- The **simple network** in this table was trained for only 1 minute, because we stopped the training. Do not judge it yet.
-- The **elaborate network** had its full 50 minutes.
-- **EEMD** is missing. It was only tried on one file (see below), not on the whole test.
+- Both networks were trained on a graphics card (RTX 4090): the simple one for 12 minutes, the elaborate one for 25 minutes.
+- We chose the networks on 30 other pieces of music, not on these test files.
+- Nobody has listened to the results yet.
 
 ## What we learnt
 
@@ -69,7 +75,7 @@ How to read the table:
 
 **Method 1, still peaks**
 
-- So far it is the only method that ends up closer to the clean audio than doing nothing, and it hardly touches clean music.
+- It ends up closer to the clean audio than doing nothing, and it hardly touches clean music. No other method is as gentle.
 - It is best at constant tones, because it can subtract them without cutting the notes. It is weaker at tones that follow the loudness, and weakest at resonances.
 - It is careful: when it is not sure, it does nothing. So it misses about half of the static.
 - One long note is a trap. All its harmonics are "always there" too. The method now checks first if the notes really move.
@@ -77,25 +83,29 @@ How to read the table:
 
 **Neural networks**
 
-- The elaborate network removes the most static of all the real methods, and works on every kind of problem. But it also changes the music, even when there is nothing to fix.
-- What we reward in training matters a lot. With 10 times more weight on the static, the simple network removed 39 to 66% after 12 minutes, but damaged the music (error about -13 dB on other music). The weight is now 4 times. It is the line `weight = 1 + 3 * ...` in `train.py`.
+- The elaborate network removes 69% of the static, works on every kind of problem, and has about the same error as method 1. It still changes clean music a little (-43 dB).
+- The simple network removes 57%, but its error is only as good as doing nothing. It is weak at resonances.
+- Method 1 first and then the elaborate network removes the most (76%), with about the same error.
+- What we reward in training matters a lot. The first recipe hardly noticed small changes of loud music. Now every change of the music is punished a little (`--harm 0.05` in `train.py`). On the 30 other pieces, with about equal training time, harm to clean music fell from -22.5 to -37.1 dB, and the static removed from 70 to 64%. Longer training won that back.
+- Too much punishment does not work. A first version, without the square root, taught the elaborate network to do almost nothing.
+- More clean examples (`--clean-share 0.2`) gave slightly less harm (-39.7 dB), but also removed less static (59%).
 - Both are fast enough for real time, with about 43 ms of delay. That is fine for mixing, but a lot for playing live.
-- The elaborate network was still improving slowly when its time was up (0.0337 at the start, 0.0168 at the end).
+- Longer training helps: 10 times more steps improved every number of the elaborate network. At the end it was hardly improving any more.
 - They were trained on the same kind of artificial sound as the test, though never on the same music. On real recordings they may do worse.
 
 **EEMD**
 
 - Each layer is about one octave wide (around 4900, 2200, 1200, 610 Hz and so on). A whine and the notes around it land in the same layer. Our check shows that even 1000 Hz and 1150 Hz stay together.
-- So removing a layer also removes a lot of music. We tried it on one file (`lead1_steady`), where doing nothing has an error of -20.6 dB:
-  - Removing the layer: 0% of the static removed, 6.0 dB of music lost, error -11.3 dB.
-  - Wow and flutter on the layer: the static got 15% *worse*, 3.1 dB of music lost, error -8.4 dB.
-- One file is not proof, but it fits what we expected.
-- It is slow: about 137 seconds for 10 seconds of audio (measured with two running at once). That is about 14 times too slow for real time.
+- So removing a layer also removes music, and the static stays. On all 24 test files with a problem:
+  - Removing the layer: 1% of the static removed, error -12.3 dB. Doing nothing has -19.0 dB.
+  - Wow and flutter on the layer: the static got 7% *worse*, error -10.9 dB.
+- These numbers give no reason to continue with EEMD.
+- It is slow: about 57 seconds for 10 seconds of audio, 6 times too slow for real time.
 - There is an [online EMD](https://sigport.org/documents/online-empirical-mode-decomposition), but we have not found a ready real-time EEMD.
 
 ## Continue on another PC
 
-You need Git and Python 3.11 on Windows or Linux. (On a Mac, change `torch==2.9.1+cpu` to `torch==2.9.1` in `requirements.txt`.) The times are from our laptop. A stronger PC will be faster.
+You need Git and Python 3.11 or 3.12 on Windows or Linux. (On a Mac, change `torch==2.9.1+cpu` to `torch==2.9.1` in `requirements.txt`.)
 
 **1. Get the code and install**
 
@@ -109,6 +119,13 @@ python -m pip install -r requirements.txt
 
 On Linux or Mac, the fourth line is `source .venv/bin/activate`.
 
+With an NVIDIA graphics card, training is much faster. Install this version of PyTorch after the last line:
+
+```
+python -m pip install --force-reinstall --no-deps torch==2.9.1 --index-url https://download.pytorch.org/whl/cu128
+python -m pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cu128
+```
+
 **2. Make the audio** (it is not on GitHub, but it will be exactly the same kind of audio)
 
 ```
@@ -116,16 +133,16 @@ python make_test_audio.py
 python train.py data
 ```
 
-The second command took about 9 minutes and needs 1.5 GB of disk space.
+The second command took 9 minutes on a laptop and 3 minutes on a PC with 32 threads. It needs 1.5 GB of disk space.
 
-**3. Train the networks**
+**3. Train the networks** (only if you want to change them)
 
 ```
 python train.py simple --minutes 12
-python train.py elaborate --minutes 50
+python train.py elaborate --minutes 25
 ```
 
-Each training starts from zero and **replaces** the saved network in `models/`. The simple one must be trained again. The elaborate one is already usable, so train it only if you can give it more time than 50 minutes.
+Each training starts from zero and **replaces** the saved network in `models/`. To keep the old one, add `--out other_folder/name.pt`. The saved networks are fully trained. These times are for a fast graphics card, which `train.py` uses by itself. Without one, the elaborate network needs many hours for the same result.
 
 **4. Compare everything and write the table in this README**
 
@@ -133,7 +150,7 @@ Each training starts from zero and **replaces** the saved network in `models/`. 
 python compare.py
 ```
 
-EEMD makes this slow: up to an hour on our laptop (an estimate). To run only some methods, name them, for example `python compare.py simple elaborate`. The table only shows methods that were run on that PC.
+EEMD makes this slow. To run only some methods, name them, for example `python compare.py simple elaborate combined`. The other rows are kept if `results/scores.json` is there; otherwise the table shows only the methods that were run on that PC.
 
 **5. Check that everything works** (a few minutes)
 
@@ -143,11 +160,11 @@ python -m unittest
 
 **Good next steps**
 
-1. Finish steps 3 and 4, so the table is complete.
-2. Listen to the files in `results/`. Numbers do not replace ears.
-3. Train the elaborate network for longer, with more music (`EXAMPLES` in `train.py`). It uses only the processor. Using a graphics card would need a small change in `train.py`.
-4. Reduce the harm to clean music: use more clean examples in training, or let a network only *find* the static and let method 1 remove it. This may combine the strengths of both.
-5. Test on real amp recordings and against soothe.
+1. Listen to the files in `results/`. Numbers do not replace ears. Compare `still_peaks`, `elaborate` and `combined`.
+2. Test on real amp recordings and against soothe. All training sound is artificial, so this is the biggest open question.
+3. Improve resonances, the weakest point of every method.
+4. Train with more music (`EXAMPLES` in `train.py`) or a bigger network. Longer training alone will not help much more.
+5. Let a network only *find* the static and let method 1 remove it. Running one after the other already helps.
 6. Only then write a real-time plugin.
 
 ## The methods

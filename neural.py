@@ -24,12 +24,12 @@ MODELS = Path(__file__).parent / "models"
 def to_spectrum(x):
     """(batch, samples) -> (batch, time, frequency), complex."""
     x = nn.functional.pad(x, (WINDOW - HOP, WINDOW))
-    window = torch.hann_window(WINDOW, dtype=x.dtype) ** 0.5
+    window = torch.hann_window(WINDOW, dtype=x.dtype, device=x.device) ** 0.5
     return torch.fft.rfft(x.unfold(-1, WINDOW, HOP) * window)
 
 
 def to_audio(spectrum, length):
-    window = torch.hann_window(WINDOW, dtype=spectrum.real.dtype) ** 0.5
+    window = torch.hann_window(WINDOW, dtype=spectrum.real.dtype, device=spectrum.device) ** 0.5
     frames = torch.fft.irfft(spectrum, WINDOW) * window  # overlapping windows add up to 1
     size = (frames.shape[1] - 1) * HOP + WINDOW
     x = nn.functional.fold(frames.transpose(1, 2), (1, size), (1, WINDOW), stride=(1, HOP))
@@ -38,6 +38,13 @@ def to_audio(spectrum, length):
 
 def slow_average(level):
     """Average of the past for every frequency. It starts at the first block."""
+    if level.is_cuda and level.shape[1] <= 1000:  # the same in one step, much faster there
+        t = torch.arange(level.shape[1], device=level.device, dtype=torch.float64)
+        weight = torch.clamp(1 / (t + 1), min=1 - SLOW)
+        kept = torch.cumsum(torch.log1p(-weight[1:]), 0)
+        kept = torch.cat([torch.zeros_like(t[:1]), kept])
+        table = torch.tril(weight * torch.exp(kept[:, None] - kept))
+        return torch.einsum("ts,bsf->btf", table.to(level.dtype), level)
     out, state = [], level[:, 0]
     weight = 1.0
     for t in range(level.shape[1]):
@@ -54,8 +61,9 @@ def look(spectrum):
     slow = slow_average(level)
     around = nn.functional.avg_pool1d(slow, 25, 1, 12, count_include_pad=False)
     # Turn every frequency back by its own speed: a constant tone then nearly stands still.
-    t = torch.arange(s.shape[1])[:, None]
-    turn = torch.exp(-2j * torch.pi * ((t * torch.arange(BINS) * HOP) % WINDOW) / WINDOW)
+    t = torch.arange(s.shape[1], device=s.device)[:, None]
+    bins = torch.arange(BINS, device=s.device)
+    turn = torch.exp(-2j * torch.pi * ((t * bins * HOP) % WINDOW) / WINDOW)
     steady = s * turn
     shape = steady / torch.exp(slow)  # compared with its usual level
     shape = shape / (1 + shape.abs())
@@ -121,7 +129,7 @@ KINDS = {"simple": Simple, "elaborate": Elaborate}
 
 def load(kind):
     model = KINDS[kind]()
-    model.load_state_dict(torch.load(MODELS / f"{kind}.pt", weights_only=True))
+    model.load_state_dict(torch.load(MODELS / f"{kind}.pt", weights_only=True, map_location="cpu"))
     return model.eval()
 
 

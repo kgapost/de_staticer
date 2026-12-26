@@ -48,24 +48,27 @@ def make_data():
     out.flush()
 
 
-def train(kind, minutes, threads):
+def train(kind, minutes, threads=4, device=None, clean_share=0.0, harm=0.05, out=None):
     import torch
 
     from neural import KINDS, MODELS, to_spectrum
 
     torch.set_num_threads(threads)
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     torch.manual_seed(0)
     rng = np.random.default_rng(0)
-    data = np.load(DATA / "audio.npy", mmap_mode="r")
-    model = KINDS[kind]()
-    print(kind, sum(p.numel() for p in model.parameters()), "parameters", flush=True)
+    # On a graphics card all audio is loaded first (1.4 GB). Otherwise it stays on the disk.
+    data = torch.from_numpy(np.load(DATA / "audio.npy", mmap_mode="c")).to(device)
+    model = KINDS[kind]().to(device)
+    print(kind, sum(p.numel() for p in model.parameters()), "parameters on", device, flush=True)
     best_rate = 3e-3
     optimizer = torch.optim.AdamW(model.parameters(), best_rate, weight_decay=1e-4)
 
-    def batch(rows, starts):
-        clips = np.stack([data[r, :, s : s + CLIP] for r, s in zip(rows, starts)]) / 32767
-        loud = np.sqrt(np.mean(clips[:, :1] ** 2, axis=-1, keepdims=True)) + 1e-4
-        clips = torch.from_numpy((0.1 * clips / loud).astype(np.float32))
+    def batch(rows, starts, clean_share=0.0):
+        clips = torch.stack([data[r, :, s : s + CLIP] for r, s in zip(rows, starts)]).float() / 32767
+        clips = 0.1 * clips / (torch.sqrt(torch.mean(clips[:, :1] ** 2, -1, keepdim=True)) + 1e-4)
+        for i in np.flatnonzero(rng.random(len(rows)) < clean_share):  # nothing to repair here
+            clips[i, 0] = clips[i, 1]
         return to_spectrum(clips[:, 0]), to_spectrum(clips[:, 1])
 
     def loss_of(x, clean):
@@ -77,7 +80,11 @@ def train(kind, minutes, threads):
         shape = (y * y_size**-0.7 - clean * c_size**-0.7).abs() ** 2
         # Moments where the problem is really there count more.
         weight = 1 + 3 * (x_size > 1.4 * c_size)
-        return torch.mean(weight * (loudness + 0.5 * shape))
+        loss = torch.mean(weight * (loudness + 0.5 * shape))
+        # The part above hardly notices small changes of loud music. This part does.
+        # The root keeps a few very bad examples from deciding everything.
+        wrong = ((y - clean).abs() ** 2).sum((1, 2)) / (clean.abs() ** 2).sum((1, 2))
+        return loss + harm * torch.mean((wrong + 1e-6) ** 0.5)
 
     def check():
         model.eval()
@@ -87,7 +94,8 @@ def train(kind, minutes, threads):
         model.train()
         return float(np.mean(values))
 
-    MODELS.mkdir(exist_ok=True)
+    out = Path(out or MODELS / f"{kind}.pt")
+    out.parent.mkdir(parents=True, exist_ok=True)
     start, step, best, last_check = time.time(), 0, np.inf, 0.0
     print(f"before training: {check():.5f}", flush=True)
     while True:
@@ -97,13 +105,13 @@ def train(kind, minutes, threads):
             print(f"{(time.time() - start) / 60:5.1f} min, step {step}: {value:.5f}", flush=True)
             if value < best:
                 best = value
-                torch.save(model.state_dict(), MODELS / f"{kind}.pt")
+                torch.save({k: v.cpu() for k, v in model.state_dict().items()}, out)
         if done >= 1:
             break
         for group in optimizer.param_groups:  # warm up, then slow down smoothly
             group["lr"] = best_rate * min(1, (step + 1) / 100) * (0.02 + 0.98 * np.cos(done * np.pi / 2) ** 2)
         rows = rng.integers(EXAMPLES, size=BATCH)
-        loss = loss_of(*batch(rows, rng.integers(data.shape[2] - CLIP, size=BATCH)))
+        loss = loss_of(*batch(rows, rng.integers(data.shape[2] - CLIP, size=BATCH), clean_share))
         optimizer.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -118,5 +126,14 @@ if __name__ == "__main__":
     parser.add_argument("what", choices=["data", "simple", "elaborate"])
     parser.add_argument("--minutes", type=float, default=15)
     parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--device", help="cuda or cpu (default: cuda if there is one)")
+    parser.add_argument("--clean-share", type=float, default=0.0,
+                        help="replace this share of the inputs by clean music")
+    parser.add_argument("--harm", type=float, default=0.05,
+                        help="how much every change of the music is punished")
+    parser.add_argument("--out", help="where to save the network (default: models/)")
     args = parser.parse_args()
-    make_data() if args.what == "data" else train(args.what, args.minutes, args.threads)
+    if args.what == "data":
+        make_data()
+    else:
+        train(args.what, args.minutes, args.threads, args.device, args.clean_share, args.harm, args.out)
