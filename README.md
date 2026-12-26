@@ -2,7 +2,7 @@
 
 Remove static tones and resonances from audio without hurting the music.
 
-**Status:** five methods are written in Python and compared on the same test audio. The best ones now remove most of the static and end up closer to the clean audio than doing nothing. Still missing: listening tests and real amp recordings. To continue on another PC, go to [Continue on another PC](#continue-on-another-pc). There is a first VST3 plugin with the elaborate network, see [The plugin](#the-plugin).
+**Status:** five methods are written in Python and compared on the same test audio. The best ones now remove most of the static and end up closer to the clean audio than doing nothing. Still missing: listening tests and real amp recordings. To continue on another PC, go to [Continue on another PC](#continue-on-another-pc). There is a first VST3 plugin, see [The plugin](#the-plugin).
 
 ## The problem
 
@@ -165,7 +165,7 @@ python -m unittest
 3. Improve resonances, the weakest point of every method.
 4. Train with more music (`EXAMPLES` in `train.py`) or a bigger network. Longer training alone will not help much more.
 5. Let a network only *find* the static and let method 1 remove it. Running one after the other already helps.
-6. Train the network for live use: longer audio, music that changes, and a volume that follows the loudness (see [The plugin](#the-plugin)).
+6. Try the live network in `clean.py` too. Try the plugin in a DAW, and build it for Windows and Mac.
 
 ## The methods
 
@@ -180,7 +180,7 @@ Both networks have about 25,700 numbers to learn, which is very small.
 
 ## The plugin
 
-`plugin/` has a VST3 plugin that applies the elaborate network, in mono or stereo. The only control is bypass. To build it you need CMake and a C++ compiler (JUCE 9.0.7 is downloaded by itself):
+`plugin/` has a VST3 plugin that applies the live network, in mono or stereo. This is the elaborate network, trained further for live use. The only control is bypass. To build it you need CMake and a C++ compiler (JUCE 9.0.7 is downloaded by itself):
 
 ```
 cmake -S plugin -B plugin/build
@@ -191,18 +191,30 @@ The plugin is then in `plugin/build/DeStaticer_artefacts/Release/VST3/`. After a
 
 - The project must run at 48 kHz. At other rates the sound passes through unchanged, and the window says so.
 - The delay is 64 ms. The DAW is told about it. It is too much for playing live.
-- It uses about 8% of one processor core per channel (Intel Xeon Silver 4216).
-- The C++ network gives the same sound as Python (difference -112 dB). Check it with `python plugin/check_engine.py plugin/build/try_engine`.
+- It uses about 7% of one processor core per channel (Intel Xeon Silver 4216).
+- The C++ network gives the same sound as Python (difference -118 dB). Check it with `python plugin/check_engine.py plugin/build/try_engine`.
 
-A live plugin cannot know the loudness of the whole file, so it follows the loudness. We measured what that and long sessions cost:
+A live plugin cannot know the loudness of the whole file, so it follows the loudness. The elaborate network could not handle that well, and it got confused when the music changed. So we trained it for another 45 minutes on clips of 24 seconds, in which the music often changes and the volume follows the loudness. On the 30 test files:
 
 | | Static removed (%) | Error (dB) | Harm to clean music (dB) |
 |---|---|---|---|
-| Python, knows the whole file | 69 | -23.9 | -43.3 |
-| Plugin, first 10 seconds | 63 | -20.4 | -28.5 |
-| Plugin, 10 minutes, other music every 10 seconds | 37 to 40 | -14.7 to -11.7 | -16.2 to -12.2 |
+| Do nothing | 0 | -19.0 | none |
+| Elaborate network, first 10 seconds | 63 | -20.4 | -28.5 |
+| **Live network, first 10 seconds** | 66 | -22.1 | -34.0 |
+| Elaborate network, 10 minutes, other music every 10 seconds | 37 to 40 | -14.7 to -11.7 | -16.2 to -12.2 |
+| **Live network, 10 minutes, other music every 10 seconds** | 64 | -22.0 | -34.1 |
 
-If the same music continues, the plugin is almost as good as Python after the first 10 seconds, but it slowly removes less static (72% after 10 seconds, 61% after 4 minutes). So it suits one track with one sound. The network was only trained on 6 seconds at a time.
+If the same music continues, the live network hardly gets weaker: 78% removed after 10 seconds and 77% after 2 minutes, on 30 other pieces.
+
+To train it again:
+
+```
+python train.py live-data
+python train.py live --minutes 45
+python plugin/export_weights.py
+```
+
+The first command needs 3.8 GB of disk space and took 14 minutes on a PC with 32 threads. The training needs 14 GB of memory on the graphics card, and it starts from the elaborate network in `models/`.
 
 It was only built and tested on Linux, in a small test program, not in a DAW. JUCE has its own licence (AGPL or commercial), which matters if you share the plugin.
 

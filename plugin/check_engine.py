@@ -2,7 +2,7 @@
 
     python plugin/check_engine.py path/to/try_engine
 
-1. With the same volume, both must give the same sound.
+1. Both must give the same sound, with a fixed volume and when following the loudness.
 2. The plugin cannot know the loudness of the whole file. How much quality does that cost?
 3. Ten minutes without a break: does it still work as well at the end?
 """
@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
+import torch
 
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE.parent))
@@ -31,10 +32,19 @@ def engine(x, buffer_size=64, volume=None):
     with tempfile.TemporaryDirectory() as folder:
         source, target = Path(folder) / "in.f32", Path(folder) / "out.f32"
         np.asarray(x, "<f4").tofile(source)
-        command = [sys.argv[1], HERE / "elaborate.bin", source, target, str(buffer_size)]
+        command = [sys.argv[1], HERE / "network.bin", source, target, str(buffer_size)]
         done = subprocess.run(command + ([repr(float(volume))] if volume else []),
                               check=True, capture_output=True, text=True)
         return np.fromfile(target, "<f4").astype(float), tuple(map(float, done.stdout.split()))
+
+
+def python_live(x, model):
+    """The Python network, following the loudness like the plugin."""
+    with torch.inference_mode():
+        wave = torch.from_numpy(np.asarray(x, np.float32))[None]
+        volume = neural.follow_loudness(wave)
+        y = model(neural.to_spectrum(wave) * volume[..., None], volume) / volume[..., None]
+        return neural.to_audio(y, len(x))[0].numpy().astype(float)
 
 
 def main():
@@ -42,14 +52,15 @@ def main():
         sys.exit(__doc__)
     cases = json.loads((AUDIO / "answers.json").read_text(encoding="utf-8"))
     sound = {c["name"]: read_wav(AUDIO / f"{c['name']}.wav")[0] for c in cases}
-    model = neural.load("elaborate")
+    model = neural.load("live")
 
     worst = -np.inf
     for name, size in (("riff1_mixed", 1), ("lead1_mixed", 64), ("chords2_clean", 777), ("riff2_steady", 4096)):
         x = sound[name]
-        python = neural.clean_up(x, SR, model)
-        cpp, _ = engine(x, size, 0.1 / np.sqrt(np.mean(x**2)))
-        worst = max(worst, 10 * np.log10(np.sum((cpp - python) ** 2) / np.sum(python**2)))
+        for python, volume in ((neural.clean_up(x, SR, model), 0.1 / np.sqrt(np.mean(x**2))),
+                               (python_live(x, model), None)):
+            cpp, _ = engine(x, size, volume)
+            worst = max(worst, 10 * np.log10(np.sum((cpp - python) ** 2) / np.sum(python**2)))
     print(f"1. Largest difference between C++ and Python: {worst:.0f} dB")
 
     def row(label, outputs):

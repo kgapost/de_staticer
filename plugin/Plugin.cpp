@@ -16,8 +16,8 @@ public:
         : AudioProcessor (BusesProperties().withInput ("Input", juce::AudioChannelSet::stereo())
                                            .withOutput ("Output", juce::AudioChannelSet::stereo()))
     {
-        static_assert (BinaryData::elaborate_binSize == Network::numWeights * 4);
-        std::memcpy (weights.data(), BinaryData::elaborate_bin, sizeof weights);
+        static_assert (BinaryData::network_binSize == Network::numWeights * 4);
+        std::memcpy (weights.data(), BinaryData::network_bin, sizeof weights);
         addParameter (bypass = new juce::AudioParameterBool ({ "bypass", 1 }, "Bypass", false));
     }
 

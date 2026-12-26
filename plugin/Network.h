@@ -1,4 +1,4 @@
-// The elaborate network from neural.py, one block of audio at a time. Plain C++, no JUCE.
+// The live network from neural.py, one block of audio at a time. Plain C++, no JUCE.
 #pragma once
 #include <cstddef>
 #include <vector>

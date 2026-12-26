@@ -32,7 +32,7 @@ juce_add_plugin(DeStaticer
     FORMATS VST3
     VST3_CATEGORIES Fx Restoration)
 target_sources(DeStaticer PRIVATE Plugin.cpp)
-juce_add_binary_data(weights SOURCES elaborate.bin)
+juce_add_binary_data(weights SOURCES network.bin)
 target_compile_definitions(DeStaticer PUBLIC
     JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
 target_link_libraries(DeStaticer

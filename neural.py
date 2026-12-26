@@ -7,6 +7,8 @@ live. They work up to 9 kHz; higher frequencies pass through unchanged.
                between 0 and 1. It sees 0.15 s of the past, plus a slow average.
     elaborate  Has a memory for every frequency, so it can learn what "always there"
                means. It can turn a frequency down and also subtract a tone from it.
+    live       The elaborate network, trained for the plugin: long audio, music that
+               changes, and a volume that follows the loudness.
 """
 from pathlib import Path
 
@@ -38,7 +40,7 @@ def to_audio(spectrum, length):
 
 def slow_average(level):
     """Average of the past for every frequency. It starts at the first block."""
-    if level.is_cuda and level.shape[1] <= 1000:  # the same in one step, much faster there
+    if level.is_cuda and level.shape[1] <= 3000:  # the same in one step, much faster there
         t = torch.arange(level.shape[1], device=level.device, dtype=torch.float64)
         weight = torch.clamp(1 / (t + 1), min=1 - SLOW)
         kept = torch.cumsum(torch.log1p(-weight[1:]), 0)
@@ -54,11 +56,33 @@ def slow_average(level):
     return torch.stack(out, 1)
 
 
-def look(spectrum):
-    """What the networks see. Returns (features, steady spectrum, slow average level)."""
+def follow_loudness(x):
+    """The volume of every block when the loudness is only known up to now.
+
+    The plugin does the same (updateVolume in plugin/Cleaner.cpp). x is (batch, samples).
+    """
+    blocks = nn.functional.pad(x, (WINDOW - HOP, WINDOW)).unfold(-1, WINDOW, HOP)[..., HOP:]
+    volumes = []
+    for powers in torch.mean(blocks.double() ** 2, -1).tolist():
+        power, count, row = 0.0, 0, []
+        for now in powers:
+            if count == 0 or now > 1e-3 * power:  # a pause does not change the volume
+                count += 1
+                power += max(1 / 280, 1 / count) * (now - power)
+            row.append(0.1 / max(power, 1e-10) ** 0.5)
+        volumes.append(row)
+    return torch.tensor(volumes, dtype=torch.float32, device=x.device)
+
+
+def look(spectrum, volume=None):
+    """What the networks see. Returns (features, steady spectrum, slow average level).
+
+    If the volume changes from block to block, the slow average moves along with it.
+    """
     s = spectrum[..., :BINS]
     level = torch.log(s.abs() + 1e-5)
-    slow = slow_average(level)
+    change = 0 if volume is None else torch.log(volume)[..., None]
+    slow = slow_average(level - change) + change
     around = nn.functional.avg_pool1d(slow, 25, 1, 12, count_include_pad=False)
     # Turn every frequency back by its own speed: a constant tone then nearly stands still.
     t = torch.arange(s.shape[1], device=s.device)[:, None]
@@ -101,8 +125,8 @@ class Elaborate(nn.Module):
         nn.init.zeros_(self.out.weight)
         nn.init.zeros_(self.out.bias)  # start by changing nothing
 
-    def forward(self, spectrum):
-        features, steady, slow, turn = look(spectrum)
+    def forward(self, spectrum, volume=None):
+        features, steady, slow, turn = look(spectrum, volume)
         batch, channels, time, bins = features.shape
 
         def per_moment(module, h):  # look across frequencies
@@ -124,7 +148,7 @@ class Elaborate(nn.Module):
         return torch.cat([cleaned, spectrum[..., BINS:]], -1)
 
 
-KINDS = {"simple": Simple, "elaborate": Elaborate}
+KINDS = {"simple": Simple, "elaborate": Elaborate, "live": Elaborate}
 
 
 def load(kind):

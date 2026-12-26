@@ -1,4 +1,4 @@
-"""Write the elaborate network to plugin/elaborate.bin, which is built into the plugin.
+"""Write the live network to plugin/network.bin, which is built into the plugin.
 
     python plugin/export_weights.py
 
@@ -13,6 +13,6 @@ HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE.parent))
 import neural
 
-numbers = [v.numpy().astype("<f4").ravel() for v in neural.load("elaborate").state_dict().values()]
-np.concatenate(numbers).tofile(HERE / "elaborate.bin")
-print(f"Wrote {sum(map(len, numbers))} numbers to {HERE / 'elaborate.bin'}")
+numbers = [v.numpy().astype("<f4").ravel() for v in neural.load("live").state_dict().values()]
+np.concatenate(numbers).tofile(HERE / "network.bin")
+print(f"Wrote {sum(map(len, numbers))} numbers to {HERE / 'network.bin'}")
