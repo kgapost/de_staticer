@@ -1,0 +1,174 @@
+#include "Cleaner.h"
+#include <algorithm>
+#include <cmath>
+
+namespace
+{
+constexpr double pi = 3.14159265358979323846;
+constexpr double silence = 1e-10;         // -100 dB: nothing is playing
+constexpr double quietPart = 1e-3;        // a pause (-30 dB) does not change the volume
+constexpr double loudnessBlocks = 280.0;  // the loudness is measured over about 6 seconds
+constexpr float trainedLoudness = 0.1f;
+constexpr int networkTime = Cleaner::hop * 7 / 8;  // the rest is for the way back to audio
+}
+
+Cleaner::Cleaner (const float* weights)
+    : network (weights), shape (window), input (window), mix (window), ready (hop),
+      spectrum (window), twiddle (window / 2)
+{
+    for (int i = 0; i < window; ++i)
+        shape[(size_t) i] = (float) std::sqrt (0.5 - 0.5 * std::cos (2.0 * pi * i / window));
+    for (int i = 0; i < window / 2; ++i)
+        twiddle[(size_t) i] = { (float) std::cos (2.0 * pi * i / window), (float) -std::sin (2.0 * pi * i / window) };
+    for (int s = 0; s < Network::numSteps; ++s)
+        costTotal += Network::costOf (s);
+    reset();
+}
+
+void Cleaner::reset()
+{
+    network.reset();
+    for (auto* v : { &input, &mix, &ready })
+        std::fill (v->begin(), v->end(), 0.0f);
+    std::fill (spectrum.begin(), spectrum.end(), std::complex<float>());
+    position = costDone = powerBlocks = 0;
+    nextStep = Network::numSteps;
+    odd = false;
+    silent = finished = true;
+    volume = 0.0f;
+    power = 0.0;
+}
+
+void Cleaner::process (float* samples, int count)
+{
+    while (count > 0)
+    {
+        const int n = std::min (count, hop - position);
+        for (int i = 0; i < n; ++i)
+        {
+            input[(size_t) (hop + position + i)] = samples[i];
+            samples[i] = ready[(size_t) (position + i)];
+        }
+        position += n;
+        samples += n;
+        count -= n;
+        workUntil (position);
+        if (position == hop)
+        {
+            std::copy (mix.begin(), mix.begin() + hop, ready.begin());
+            std::copy (mix.begin() + hop, mix.end(), mix.begin());
+            std::fill (mix.begin() + hop, mix.end(), 0.0f);
+            startBlock();
+            position = 0;
+        }
+    }
+}
+
+void Cleaner::workUntil (int now)
+{
+    while (nextStep < Network::numSteps && (long) costDone * networkTime < (long) costTotal * now)
+    {
+        costDone += Network::costOf (nextStep);
+        network.step (nextStep++);
+    }
+    if (! finished && now >= networkTime)
+        finishBlock();
+}
+
+void Cleaner::updateVolume()
+{
+    if (fixedVolume > 0.0f)
+    {
+        volume = fixedVolume;
+        return;
+    }
+    double now = 0.0;
+    for (int i = hop; i < window; ++i)
+        now += (double) input[(size_t) i] * input[(size_t) i];
+    now /= hop;
+    if (powerBlocks == 0 || now > quietPart * power)
+    {
+        powerBlocks = std::min (powerBlocks + 1, 1000000);
+        power += std::max (1.0 / loudnessBlocks, 1.0 / powerBlocks) * (now - power);
+    }
+    const auto next = (float) (trainedLoudness / std::sqrt (std::max (power, silence)));
+    if (volume > 0.0f)
+        network.volumeChanged (std::log (next / volume));
+    volume = next;
+}
+
+// Takes the newest window of audio. The network then works on it during the next hop.
+void Cleaner::startBlock()
+{
+    double newest = 0.0;
+    for (int i = 0; i < window; ++i)
+    {
+        spectrum[(size_t) i] = input[(size_t) i] * shape[(size_t) i];
+        newest = std::max (newest, (double) std::abs (input[(size_t) i]));
+    }
+    // In complete silence there is nothing to do, and the network keeps what it knows.
+    silent = newest * newest < silence;
+    if (! silent)
+    {
+        updateVolume();
+        transform (false);
+        for (int b = 0; b < Network::bins; ++b)
+        {
+            re[b] = volume * spectrum[(size_t) b].real();
+            im[b] = volume * spectrum[(size_t) b].imag();
+        }
+        network.begin (re, im, odd);
+        nextStep = costDone = 0;
+    }
+    finished = false;
+    odd = ! odd;
+    std::copy (input.begin() + hop, input.end(), input.begin());
+}
+
+void Cleaner::finishBlock()
+{
+    if (! silent)
+    {
+        network.end (re, im);
+        for (int b = 0; b < Network::bins; ++b)
+        {
+            const std::complex<float> v (re[b] / volume, b == 0 ? 0.0f : im[b] / volume);
+            spectrum[(size_t) b] = v;
+            if (b > 0)
+                spectrum[(size_t) (window - b)] = std::conj (v);
+        }
+        transform (true);
+    }
+    for (int i = 0; i < window; ++i)
+        mix[(size_t) i] += spectrum[(size_t) i].real() * shape[(size_t) i];
+    finished = true;
+}
+
+void Cleaner::transform (bool inverse)
+{
+    for (int i = 1, j = 0; i < window; ++i)
+    {
+        int bit = window >> 1;
+        for (; j & bit; bit >>= 1)
+            j ^= bit;
+        j ^= bit;
+        if (i < j)
+            std::swap (spectrum[(size_t) i], spectrum[(size_t) j]);
+    }
+    for (int length = 2; length <= window; length *= 2)
+        for (int start = 0; start < window; start += length)
+            for (int k = 0; k < length / 2; ++k)
+            {
+                const auto w = twiddle[(size_t) (k * (window / length))];
+                const float wi = inverse ? -w.imag() : w.imag();
+                auto& p = spectrum[(size_t) (start + k)];
+                auto& q = spectrum[(size_t) (start + k + length / 2)];
+                const std::complex<float> v (q.real() * w.real() - q.imag() * wi,
+                                             q.real() * wi + q.imag() * w.real());
+                q = p - v;
+                p += v;
+            }
+    if (inverse)
+        for (auto& v : spectrum)
+            v /= (float) window;
+}

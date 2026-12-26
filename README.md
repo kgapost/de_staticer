@@ -2,7 +2,7 @@
 
 Remove static tones and resonances from audio without hurting the music.
 
-**Status:** five methods are written in Python and compared on the same test audio. The best ones now remove most of the static and end up closer to the clean audio than doing nothing. Still missing: listening tests and real amp recordings. To continue on another PC, go to [Continue on another PC](#continue-on-another-pc). There is no VST code yet.
+**Status:** five methods are written in Python and compared on the same test audio. The best ones now remove most of the static and end up closer to the clean audio than doing nothing. Still missing: listening tests and real amp recordings. To continue on another PC, go to [Continue on another PC](#continue-on-another-pc). There is a first VST3 plugin with the elaborate network, see [The plugin](#the-plugin).
 
 ## The problem
 
@@ -105,7 +105,7 @@ How to read the table:
 
 ## Continue on another PC
 
-You need Git and Python 3.11 or 3.12 on Windows or Linux. (On a Mac, change `torch==2.9.1+cpu` to `torch==2.9.1` in `requirements.txt`.)
+You need Git and Python 3.10 to 3.13 on Windows or Linux. (On a Mac, change `torch==2.9.1+cpu` to `torch==2.9.1` in `requirements.txt`.)
 
 **1. Get the code and install**
 
@@ -165,7 +165,7 @@ python -m unittest
 3. Improve resonances, the weakest point of every method.
 4. Train with more music (`EXAMPLES` in `train.py`) or a bigger network. Longer training alone will not help much more.
 5. Let a network only *find* the static and let method 1 remove it. Running one after the other already helps.
-6. Only then write a real-time plugin.
+6. Train the network for live use: longer audio, music that changes, and a volume that follows the loudness (see [The plugin](#the-plugin)).
 
 ## The methods
 
@@ -177,6 +177,34 @@ python -m unittest
 | | **Elaborate network.** Has a memory for every frequency, so it can learn what "always there" means. It can also subtract tones. |
 
 Both networks have about 25,700 numbers to learn, which is very small.
+
+## The plugin
+
+`plugin/` has a VST3 plugin that applies the elaborate network, in mono or stereo. The only control is bypass. To build it you need CMake and a C++ compiler (JUCE 9.0.7 is downloaded by itself):
+
+```
+cmake -S plugin -B plugin/build
+cmake --build plugin/build --config Release
+```
+
+The plugin is then in `plugin/build/DeStaticer_artefacts/Release/VST3/`. After a new training, first run `python plugin/export_weights.py`.
+
+- The project must run at 48 kHz. At other rates the sound passes through unchanged, and the window says so.
+- The delay is 64 ms. The DAW is told about it. It is too much for playing live.
+- It uses about 8% of one processor core per channel (Intel Xeon Silver 4216).
+- The C++ network gives the same sound as Python (difference -112 dB). Check it with `python plugin/check_engine.py plugin/build/try_engine`.
+
+A live plugin cannot know the loudness of the whole file, so it follows the loudness. We measured what that and long sessions cost:
+
+| | Static removed (%) | Error (dB) | Harm to clean music (dB) |
+|---|---|---|---|
+| Python, knows the whole file | 69 | -23.9 | -43.3 |
+| Plugin, first 10 seconds | 63 | -20.4 | -28.5 |
+| Plugin, 10 minutes, other music every 10 seconds | 37 to 40 | -14.7 to -11.7 | -16.2 to -12.2 |
+
+If the same music continues, the plugin is almost as good as Python after the first 10 seconds, but it slowly removes less static (72% after 10 seconds, 61% after 4 minutes). So it suits one track with one sound. The network was only trained on 6 seconds at a time.
+
+It was only built and tested on Linux, in a small test program, not in a DAW. JUCE has its own licence (AGPL or commercial), which matters if you share the plugin.
 
 ## The test audio
 
@@ -198,11 +226,20 @@ Both networks have about 25,700 numbers to learn, which is very small.
 
 ## Use it on your own files
 
+**Windows:** install [Python](https://www.python.org/downloads/) (3.10 to 3.13, 64-bit), then double-click `setup.bat`. It creates the virtual environment `.venv` and installs everything. Then, in a command prompt in this folder:
+
 ```
-python still_peaks.py my_audio/ my_output/
+.venv\Scripts\python clean.py my_song.wav
+.venv\Scripts\python clean.py my_folder -o my_results
+.venv\Scripts\python clean.py my_song.wav -m still_peaks
 ```
 
-The output is mono for now.
+**Linux or Mac:** install as described in [Continue on another PC](#continue-on-another-pc), then use `python clean.py my_song.wav`.
+
+- The results go to the folder `cleaned`, or the one after `-o`. A file with the same name in that folder is replaced. The originals are never changed.
+- `-m` chooses the method: `combined` (the default, removes the most), `elaborate`, `still_peaks` (the gentlest) or `simple`.
+- WAV files with any sample rate work, and stereo stays stereo. The result is a 32-bit float WAV file.
+- Long files are cleaned in pieces of 5 seconds, because the network gets weaker in long audio.
 
 To score another tool, such as a plugin in a DAW, process the files in `test_audio/` and save them in another folder **with the same file names**, at 48 kHz. Then run `python measure.py that_folder/`.
 

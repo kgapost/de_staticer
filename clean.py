@@ -1,0 +1,155 @@
+"""Remove static tones and resonances from WAV files.
+
+    python clean.py song.wav                    writes cleaned/song.wav
+    python clean.py song.wav riff.wav -o out    several files, into the folder out
+    python clean.py my_folder                   every WAV file in a folder
+    python clean.py song.wav -m elaborate       choose another method
+
+Methods, best first:
+    combined     finds and removes still peaks, then the elaborate network (removes the most)
+    elaborate    only the elaborate network
+    still_peaks  only still peaks (the gentlest, hardly touches the music)
+    simple       only the simple network
+
+Any sample rate works, and stereo stays stereo. The result is a 32-bit float WAV file
+with the same length and sample rate.
+"""
+import argparse
+import sys
+import time
+from math import gcd
+from pathlib import Path
+
+import numpy as np
+
+from wav import read_channels, write_wav
+
+HERE = Path(__file__).parent
+SR = 48000  # the networks only know this sample rate
+METHODS = ("combined", "elaborate", "still_peaks", "simple")
+
+# The networks were trained on short clips and get weaker in long ones. So long audio is
+# cut into pieces. Each piece starts earlier, so the network can listen before it counts.
+PIECE = 5 * SR
+LISTEN = 5 * SR
+FADE = SR // 10
+QUIETEST = 0.03  # a piece this much quieter than the whole file is not made louder
+
+
+def resample(x, old, new):
+    """Change the sample rate of one channel, with one long and exact filter."""
+    if old == new or len(x) == 0:
+        return x
+    old, new = old // gcd(old, new), new // gcd(old, new)
+    blocks = (len(x) + 2000) // old + 1  # some silence at the end, so it does not wrap around
+    spectrum = np.fft.rfft(x, blocks * old)
+    size = blocks * new
+    out = np.zeros(size // 2 + 1, complex)
+    same = min(len(spectrum), len(out))
+    out[:same] = spectrum[:same]
+    return np.fft.irfft(out, size) * new / old
+
+
+def run_network(x, model):
+    """Clean one channel at 48 kHz, piece by piece."""
+    import neural
+
+    whole = np.sqrt(np.mean(x**2)) if len(x) else 0.0
+    out = np.zeros(len(x))
+    start = 0
+    while start < len(x):
+        end = min(start + PIECE, len(x))
+        if len(x) - end < PIECE // 2:  # no very short piece at the end
+            end = len(x)
+        first = max(0, start - LISTEN)
+        part = x[first : min(end + FADE, len(x))]
+        if np.sqrt(np.mean(part**2)) > QUIETEST * whole:
+            part = neural.clean_up(part, SR, model)
+        part = part[start - first :].copy()
+        fade = min(FADE, len(part))
+        if start > 0:  # from the piece before to this one
+            part[:fade] *= np.linspace(0, 1, FADE, endpoint=False)[:fade]
+        if end < len(x):
+            left = len(part) - (end - start)
+            part[end - start :] *= 1 - np.linspace(0, 1, FADE, endpoint=False)[:left]
+        out[start : start + len(part)] += part
+        start = end
+    return out
+
+
+def clean_channel(x, sr, method, model=None):
+    """Clean one channel of any sample rate."""
+    before = resample(x, sr, SR)
+    y = before
+    if method in ("combined", "still_peaks"):
+        from still_peaks import clean_up
+        y = clean_up(y, SR)[0]
+    if model is not None:
+        y = run_network(y, model)
+    if sr == SR:
+        return y
+    # Only the change is converted back, so everything else stays exactly as it was.
+    return x + resample(y - before, SR, sr)[: len(x)]
+
+
+def load_model(method):
+    if method == "still_peaks":
+        return None
+    import neural
+    return neural.load("simple" if method == "simple" else "elaborate")
+
+
+def find_files(inputs):
+    files = []
+    for path in inputs:
+        if path.is_dir():
+            files += sorted(p for p in path.iterdir() if p.is_file() and p.suffix.lower() == ".wav")
+        elif path.is_file():
+            files.append(path)
+        else:
+            sys.exit(f"Not found: {path}")
+    if not files:
+        sys.exit("No WAV files found.")
+    return files
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("inputs", type=Path, nargs="+", help="WAV files or folders")
+    parser.add_argument("-o", "--output", type=Path, default=Path("cleaned"),
+                        help="folder for the results (default: cleaned)")
+    parser.add_argument("-m", "--method", choices=METHODS, default="combined")
+    args = parser.parse_args()
+
+    files = find_files(args.inputs)
+    names = [f.name.lower() for f in files]
+    twice = sorted({n for n in names if names.count(n) > 1})
+    if twice:
+        sys.exit(f"Several files have the same name: {', '.join(twice)}. Clean them one by one.")
+    if any(f.resolve().parent == args.output.resolve() for f in files):
+        sys.exit("The output folder must be a different folder, so the originals stay safe.")
+
+    model = load_model(args.method)
+    args.output.mkdir(parents=True, exist_ok=True)
+    failed = 0
+    for path in files:
+        start = time.perf_counter()
+        try:
+            x, sr = read_channels(path)
+            if not np.all(np.isfinite(x)):
+                raise ValueError(f"{path}: contains invalid samples")
+            channels = [clean_channel(c, sr, args.method, model) for c in x.T]
+            write_wav(args.output / path.name, np.stack(channels, axis=1), sr)
+        except (ValueError, OSError) as problem:
+            failed += 1
+            print(f"FAILED  {problem}", flush=True)
+            continue
+        print(f"{path.name}: {len(x) / sr:.1f} s of audio, {x.shape[1]} channel(s), "
+              f"done in {time.perf_counter() - start:.1f} s -> {args.output / path.name}", flush=True)
+    if failed:
+        sys.exit(f"{failed} of {len(files)} file(s) could not be cleaned.")
+
+
+if __name__ == "__main__":
+    main()

@@ -4,3 +4,6 @@ results/
 training_audio/
 __pycache__/
 .venv/
+plugin/build/
+plugin/*.vst3/
+cleaned/

@@ -11,9 +11,10 @@ PCM, FLOAT, EXTENSIBLE = 1, 3, 0xFFFE
 
 
 def write_wav(path, x, sr):
-    """Write mono audio as 32-bit float."""
+    """Write audio as 32-bit float: mono (samples) or several channels (samples, channels)."""
+    channels = 1 if np.ndim(x) == 1 else np.shape(x)[1]
     data = np.asarray(x, dtype="<f4").tobytes()
-    fmt = struct.pack("<HHIIHH", FLOAT, 1, sr, sr * 4, 4, 32)
+    fmt = struct.pack("<HHIIHH", FLOAT, channels, sr, sr * 4 * channels, 4 * channels, 32)
     body = b"WAVE" + b"fmt " + struct.pack("<I", len(fmt)) + fmt \
         + b"data" + struct.pack("<I", len(data)) + data
     Path(path).write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
@@ -21,6 +22,12 @@ def write_wav(path, x, sr):
 
 def read_wav(path):
     """Return (mono audio, sample rate). Several channels are averaged."""
+    x, sr = read_channels(path)
+    return x.mean(axis=1), sr
+
+
+def read_channels(path):
+    """Return (audio as (samples, channels), sample rate)."""
     raw = Path(path).read_bytes()
     if raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
         raise ValueError(f"{path}: not a WAV file")
@@ -52,4 +59,4 @@ def read_wav(path):
         x = padded.view("<i4")[:, 0] / 2.0**31
     else:
         raise ValueError(f"{path}: unsupported WAV format ({kind}, {bits} bit)")
-    return x.reshape(-1, channels).mean(axis=1), sr
+    return x.reshape(-1, channels), sr
