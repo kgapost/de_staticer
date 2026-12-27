@@ -165,7 +165,7 @@ python -m unittest
 3. Improve resonances, the weakest point of every method.
 4. Train with more music (`EXAMPLES` in `train.py`) or a bigger network. Longer training alone will not help much more.
 5. Let a network only *find* the static and let method 1 remove it. Running one after the other already helps.
-6. Try the live network in `clean.py` too. Try the plugin in a DAW, and build it for Windows and Mac.
+6. Try the plugin in a DAW, and build it for Windows and Mac.
 
 ## The methods
 
@@ -249,7 +249,8 @@ It was only built and tested on Linux, in a small test program, not in a DAW. JU
 **Linux or Mac:** install as described in [Continue on another PC](#continue-on-another-pc), then use `python clean.py my_song.wav`.
 
 - The results go to the folder `cleaned`, or the one after `-o`. A file with the same name in that folder is replaced. The originals are never changed.
-- `-m` chooses the method: `combined` (the default, removes the most), `elaborate`, `still_peaks` (the gentlest) or `simple`.
+- `-m` chooses the method: `combined` (the default, removes the most), `live`, `elaborate`, `still_peaks` (the gentlest) or `simple`.
+- Use `-m live` if the static changes within a file, for example when several recordings or amp settings are joined. It is `combined` with the live network. In 2-minute files with other music and static every 10 seconds, it removed 69% instead of 57% (error -23.1 instead of -21.2 dB, on 30 validation pieces). If the static stays the same, `combined` is slightly better: the error is about 0.6 dB lower, and it does less harm to clean music.
 - WAV files with any sample rate work, and stereo stays stereo. The result is a 32-bit float WAV file.
 - Long files are cleaned in pieces of 5 seconds, because the network gets weaker in long audio.
 

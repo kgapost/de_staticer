@@ -5,8 +5,9 @@
     python clean.py my_folder                   every WAV file in a folder
     python clean.py song.wav -m elaborate       choose another method
 
-Methods, best first:
+Methods:
     combined     finds and removes still peaks, then the elaborate network (removes the most)
+    live         the same with the live network, for files in which the static changes
     elaborate    only the elaborate network
     still_peaks  only still peaks (the gentlest, hardly touches the music)
     simple       only the simple network
@@ -26,7 +27,7 @@ from wav import read_channels, write_wav
 
 HERE = Path(__file__).parent
 SR = 48000  # the networks only know this sample rate
-METHODS = ("combined", "elaborate", "still_peaks", "simple")
+METHODS = ("combined", "live", "elaborate", "still_peaks", "simple")
 
 # The networks were trained on short clips and get weaker in long ones. So long audio is
 # cut into pieces. Each piece starts earlier, so the network can listen before it counts.
@@ -81,7 +82,7 @@ def clean_channel(x, sr, method, model=None):
     """Clean one channel of any sample rate."""
     before = resample(x, sr, SR)
     y = before
-    if method in ("combined", "still_peaks"):
+    if method in ("combined", "live", "still_peaks"):
         from still_peaks import clean_up
         y = clean_up(y, SR)[0]
     if model is not None:
@@ -96,7 +97,7 @@ def load_model(method):
     if method == "still_peaks":
         return None
     import neural
-    return neural.load("simple" if method == "simple" else "elaborate")
+    return neural.load("elaborate" if method == "combined" else method)
 
 
 def find_files(inputs):
