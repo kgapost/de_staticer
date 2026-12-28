@@ -1,7 +1,7 @@
 """Run every method on the same test audio, score them all, and write the README table.
 
     python compare.py                       run everything (EEMD takes several minutes)
-    python compare.py still_peaks simple    run only these, keep the other results
+    python compare.py still_peaks gentle    run only these, keep the other results
     python compare.py --table               only write the table again
 
 The processed audio is saved in results/<method>/, so you can listen to it.
@@ -34,7 +34,6 @@ NAMES = {
     "still_peaks": "Still peaks (method 1)",
     "eemd_remove": "EEMD, remove the still layer",
     "eemd_wobble": "EEMD, wow and flutter on the still layer",
-    "simple": "Simple neural network",
     "elaborate": "Elaborate neural network",
     "combined": "Still peaks, then the elaborate network",
     "gentle": "Still peaks, then the gentle network",

@@ -1,10 +1,9 @@
-"""Two neural networks that remove static problems.
+"""The neural networks that remove static problems.
 
-Both look at the sound in short blocks (43 ms) and only use the past, so they could run
-live. They work up to 20 kHz (the simple one up to 9 kHz). Higher sound passes unchanged.
+They look at the sound in short blocks (43 ms) and only use the past, so they could run
+live. They work up to 20 kHz. Higher sound passes unchanged. All have the same structure
+and differ only in their training.
 
-    simple     A few small filters. For each block and frequency it chooses a volume
-               between 0 and 1. It sees 0.15 s of the past, plus a slow average.
     elaborate  Has a memory for every frequency, so it can learn what "always there"
                means. It can turn a frequency down and also subtract a tone from it.
     live       The elaborate network, trained for the plugin: long audio, music that
@@ -21,7 +20,6 @@ from torch import nn
 SR = 48000
 WINDOW, HOP = 2048, 1024
 BINS = 848  # 19.9 kHz
-SIMPLE_BINS = 384  # 9 kHz, for the simple network
 SLOW = 0.98  # the slow average remembers about a second
 MODELS = Path(__file__).parent / "models"
 
@@ -148,46 +146,25 @@ def follow_loudness(x, pause_db=PAUSE_DB):
     return torch.tensor(volumes, dtype=torch.float32, device=x.device), torch.tensor(rules, device=x.device)
 
 
-def look(spectrum, volume=None, bins=BINS, rule=None, times=None):
+def look(spectrum, volume=None, rule=None, times=None):
     """What the networks see. Returns (features, steady spectrum, slow average level).
 
     If the volume changes from block to block, the slow average moves along with it.
     """
-    s = spectrum[..., :bins]
+    s = spectrum[..., :BINS]
     level = torch.log(s.abs() + 1e-5)
     change = 0 if volume is None else torch.log(volume)[..., None]
     slow = slow_average(level - change, rule) + change
     around = nn.functional.avg_pool1d(slow, 25, 1, 12, count_include_pad=False)
     # Turn every frequency back by its own speed: a constant tone then nearly stands still.
     t = (torch.arange(s.shape[1], device=s.device) if times is None else times)[:, None]
-    number = torch.arange(bins, device=s.device)
+    number = torch.arange(BINS, device=s.device)
     turn = torch.exp(-2j * torch.pi * ((t * number * HOP) % WINDOW) / WINDOW)
     steady = s * turn
     shape = steady / torch.exp(slow)  # compared with its usual level
     shape = shape / (1 + shape.abs())
     features = torch.stack([level / 4, level - slow, slow - around, shape.real, shape.imag], 1)
     return features, steady, slow, turn
-
-
-class Simple(nn.Module):
-    def __init__(self, size=24):
-        super().__init__()
-        self.layers = nn.ModuleList(
-            [nn.Conv2d(3, size, (3, 7), padding=(0, 3)), nn.Conv2d(size, size, (3, 7), padding=(0, 3)),
-             nn.Conv2d(size, size, (3, 7), padding=(0, 3))])
-        self.out = nn.Conv2d(size, 1, 1)
-        nn.init.constant_(self.out.bias, 3.0)  # start by changing almost nothing
-
-    def forward(self, spectrum, volume=None, rule=None):
-        """rule is what pause_rules() says. This network has no volume that changes."""
-        features, _, _, _ = look(spectrum, bins=SIMPLE_BINS, rule=rule)
-        h = features[:, :3]
-        for layer in self.layers:
-            h = torch.relu(layer(nn.functional.pad(h, (0, 0, 2, 0))))  # only the past
-        volume = torch.sigmoid(self.out(h))[:, 0]
-        if rule is not None:
-            volume = torch.where((rule == SKIP)[:, None], 1.0, volume)
-        return torch.cat([spectrum[..., :SIMPLE_BINS] * volume, spectrum[..., SIMPLE_BINS:]], -1)
 
 
 class Elaborate(nn.Module):
@@ -264,12 +241,12 @@ class Elaborate(nn.Module):
         return torch.cat([cleaned, spectrum[..., BINS:]], -1)
 
 
-KINDS = {"simple": Simple, "elaborate": Elaborate, "live": Elaborate, "gentle": Elaborate, "gentle_live": Elaborate}
+KINDS = ("elaborate", "live", "gentle", "gentle_live")
 LIVE_KINDS = ("live", "gentle_live")  # these follow the loudness, like the plugin
 
 
 def load(kind):
-    model = KINDS[kind]()
+    model = Elaborate()
     model.load_state_dict(torch.load(MODELS / f"{kind}.pt", weights_only=True, map_location="cpu"))
     return model.eval()
 

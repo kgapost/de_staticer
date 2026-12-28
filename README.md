@@ -2,7 +2,7 @@
 
 Remove static tones and resonances from audio without hurting the music.
 
-**Status:** five methods are written in Python and compared on the same test audio. The best ones now remove most of the static and end up closer to the clean audio than doing nothing. Still missing: listening tests and real amp recordings. To continue on another PC, go to [Continue on another PC](#continue-on-another-pc). There is also a VST3 plugin, see [The plugin](#the-plugin).
+**Status:** several methods are written in Python and compared on the same test audio. The best ones now remove most of the static and end up closer to the clean audio than doing nothing. Still missing: listening tests and real amp recordings. To continue on another PC, go to [Continue on another PC](#continue-on-another-pc). There is also a VST3 plugin, see [The plugin](#the-plugin).
 
 **Are you here to build the plugin on Windows?** Go straight to the [handout](#handout-build-the-plugin-on-windows).
 
@@ -33,7 +33,6 @@ Averages over 24 test files with a problem. "Harm to clean music" comes from 6 m
 | Still peaks (method 1) | 46 | 0.3 | -23.7 | -87.2 | 2.24 s | Partly: the cuts have no delay, but it must listen to the music first |
 | EEMD, remove the still layer | 1 | 1.8 | -12.3 | -39.8 | 57 s | No, 6x too slow |
 | EEMD, wow and flutter on the still layer | -7 | 1.1 | -10.9 | -39.8 | 57 s | No, 6x too slow |
-| Simple neural network | 57 | 1.5 | -19.0 | -26.4 | 0.46 s | Yes, about 43 ms delay |
 | Elaborate neural network | 65 | 1.4 | -23.1 | -41.3 | 2.01 s | Yes, about 43 ms delay |
 | Still peaks, then the elaborate network | 72 | 0.8 | -23.7 | -36.4 | 4.20 s | Partly, like still peaks, plus the delay of the network |
 | Still peaks, then the gentle network | 60 | 0.4 | -23.9 | -56.1 | 4.23 s | Partly, like still peaks, plus the delay of the network |
@@ -47,7 +46,6 @@ Static removed (%) / error (dB) for each kind of problem:
 | Still peaks (method 1) | 61 / -38.7 | 34 / -25.4 | 25 / -12.6 | 63 / -18.1 |
 | EEMD, remove the still layer | 2 / -12.8 | -4 / -15.5 | -0 / -9.6 | 5 / -11.2 |
 | EEMD, wow and flutter on the still layer | -10 / -10.2 | -8 / -14.8 | -0 / -9.6 | -9 / -8.9 |
-| Simple neural network | 72 / -24.3 | 57 / -22.5 | 29 / -12.6 | 71 / -16.5 |
 | Elaborate neural network | 65 / -29.9 | 66 / -27.9 | 57 / -15.8 | 71 / -18.9 |
 | Still peaks, then the elaborate network | 77 / -31.2 | 69 / -26.1 | 59 / -17.3 | 83 / -20.1 |
 | Still peaks, then the gentle network | 72 / -37.3 | 62 / -27.1 | 31 / -12.9 | 74 / -18.5 |
@@ -62,7 +60,7 @@ How to read the table:
 
 **Please note**
 
-- The networks were trained on a graphics card (RTX 4090) in several rounds: the simple one for 12 minutes, the elaborate and the gentle one for about 2 hours each.
+- The networks were trained on a graphics card (RTX 4090) in several rounds, about 2 hours each for the elaborate and the gentle one.
 - We chose the networks on 30 other pieces of music, not on these test files.
 - Nobody has listened to the results yet.
 
@@ -88,12 +86,12 @@ How to read the table:
 **Neural networks**
 
 - The elaborate network removes 65% of the static, works on every kind of problem, and has about the same error as method 1. It still changes clean music a little (-41 dB).
-- The simple network removes 57%, but its error is only as good as doing nothing. It is weak at resonances.
+- **A simpler network** was tried first and is no longer in the repo. It had a few small filters and no memory: it chose a volume for every moment and frequency from 0.15 s of the past and a slow average. It removed 57% of the static, but its error (-19.0 dB) was only as good as doing nothing, it harmed clean music more (-26.4 dB), and it was weak at resonances (29%). Longer and harder training did not help. The last version with it is commit `df461d1`.
 - Method 1 first and then the elaborate network removes the most (72%), with about the same error.
 - What we reward in training matters a lot. The first recipe hardly noticed small changes of loud music. Now every change of the music is punished a little (`--harm 0.05` in `train.py`). On the 30 other pieces, with about equal training time, harm to clean music fell from -22.5 to -37.1 dB, and the static removed from 70 to 64%. Longer training won that back.
 - **The gentle network** protects the music much better. Its training punishes damage to the music, but hardly punishes static that is left over (`damage` in `train.py`). It removes less static (60 instead of 72%), but harm to clean music falls from -36.4 to -56.1 dB, and the error is the lowest of all methods. It is careful with resonances and removes only a third of them.
 - The strength of this protection (`--protect`) decides the balance. After 12 minutes of training, on the 30 other pieces, 0.2 removed 73%, 0.6 removed 67% and 2 removed 63%. We chose 0.6. Mixing half of the original back in is much worse: 29% removed, with more damage to the music.
-- Longer and harder training audio (`hard_audio.py`) made the networks more robust, mostly for kinds of static that are not in the test files above. On those test files, `combined` now removes a little less than before (72 instead of 76%), with about the same harm to clean music and a slightly better error. The simple network did not get better, so we kept the old one.
+- Longer and harder training audio (`hard_audio.py`) made the networks more robust, mostly for kinds of static that are not in the test files above. On those test files, `combined` now removes a little less than before (72 instead of 76%), with about the same harm to clean music and a slightly better error.
 - The networks remove many tones and resonances at once. With 1, 2, 4 and 8 of them in one file, `combined` removed 76, 78, 81 and 83% (12 files each).
 - Applying a network twice is not worth it. `combined` went from 81 to 83% removed, but the error got worse (-25.9 to -24.5 dB), and so did harm to clean music (-35.1 to -30.9 dB).
 - **Tones, bands and noise** need separate numbers. The last training added noise, wide bands, subtle static and tones from 25 Hz to 20 kHz, and the networks now work up to 20 kHz instead of 9. Static removed (%), before and after, on 24 new files of each kind:
@@ -331,7 +329,6 @@ The second command took 9 minutes on a laptop and 3 minutes on a PC with 32 thre
 **3. Train the networks** (only if you want to change them)
 
 ```
-python train.py simple --minutes 12
 python train.py elaborate --minutes 25
 ```
 
@@ -347,7 +344,7 @@ python train.py gentle --minutes 40
 python train.py gentle --minutes 60 --start gentle --data live hard static static
 ```
 
-These trainings now work up to 20 kHz and need up to 14 GB of memory on the graphics card. The saved networks had their first rounds at 9 kHz, and the gentle one started from the elaborate network as it was before the harder audio, so a new training will not give exactly the same numbers. Without `--start`, `simple` and `elaborate` start from zero. Each training **replaces** the saved network in `models/`. To keep the old one, add `--out other_folder/name.pt`. The saved networks are fully trained. These times are for a fast graphics card, which `train.py` uses by itself. Without one, the elaborate network needs many hours for the same result.
+These trainings now work up to 20 kHz and need up to 14 GB of memory on the graphics card. The saved networks had their first rounds at 9 kHz, and the gentle one started from the elaborate network as it was before the harder audio, so a new training will not give exactly the same numbers. Without `--start`, `elaborate` starts from zero. Each training **replaces** the saved network in `models/`. To keep the old one, add `--out other_folder/name.pt`. The saved networks are fully trained. These times are for a fast graphics card, which `train.py` uses by itself. Without one, the elaborate network needs many hours for the same result.
 
 **4. Compare everything and write the table in this README**
 
@@ -355,7 +352,7 @@ These trainings now work up to 20 kHz and need up to 14 GB of memory on the grap
 python compare.py
 ```
 
-EEMD makes this slow. To run only some methods, name them, for example `python compare.py simple elaborate combined`. The other rows are kept if `results/scores.json` is there; otherwise the table shows only the methods that were run on that PC.
+EEMD makes this slow. To run only some methods, name them, for example `python compare.py still_peaks elaborate combined`. The other rows are kept if `results/scores.json` is there; otherwise the table shows only the methods that were run on that PC.
 
 **5. Check that everything works** (a few minutes)
 
@@ -380,8 +377,7 @@ python -m unittest
 |---|---|
 | `still_peaks.py` | **Method 1.** Finds tones that are always there and subtracts them. Finds frequencies that are too loud under many different notes and applies the opposite EQ. |
 | `eemd.py` | **EEMD.** Splits the audio into layers from fast to slow, and finds the layer with the most constant frequency. Then it removes that layer, or makes it less static with wow and flutter. |
-| `neural.py`, `train.py` | **Simple network.** Chooses a volume for every moment and frequency. It sees 0.15 s of the past and a slow average. |
-| | **Elaborate network.** Has a memory for every frequency, so it can learn what "always there" means. It can also subtract tones. |
+| `neural.py`, `train.py` | **Elaborate network.** Has a memory for every frequency, so it can learn what "always there" means. It can also subtract tones. |
 | | **Gentle network.** The elaborate network, trained to protect the music. |
 | | **Live and gentle live networks.** The same two, trained for the plugin. |
 | `hard_audio.py` | Harder audio for training only: hum, tones that drift or start halfway, stronger resonances, noise, wide bands, tones from 25 Hz to 20 kHz, subtle static, and long held notes. |
@@ -473,7 +469,7 @@ It was only built and tested on Linux, in a small test program, not in a DAW. JU
 **Linux or Mac:** install as described in [Continue on another PC](#continue-on-another-pc), then use `python clean.py my_song.wav`.
 
 - The results go to the folder `cleaned`, or the one after `-o`. A file with the same name in that folder is replaced. The originals are never changed.
-- `-m` chooses the method: `combined` (the default, removes the most), `gentle`, `live`, `elaborate`, `still_peaks` (the gentlest) or `simple`.
+- `-m` chooses the method: `combined` (the default, removes the most), `gentle`, `live`, `elaborate` or `still_peaks` (the gentlest).
 - Use `-m gentle` if the music must stay as intact as possible. It leaves some static in, especially resonances.
 - `-m live` uses the network of the plugin. After the last training it is just as good as `combined`, also in files in which the sound changes.
 - `--strength 50` applies half of every correction, in dB: a frequency that would go down by 30 dB goes down by 15 dB. On 15 validation pieces this removed 45% of the static, and a mix of 50% only 29%.

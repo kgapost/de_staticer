@@ -15,7 +15,6 @@ Methods:
     gentle       leaves some static in, but protects the music as well as possible
     elaborate    only the elaborate network
     still_peaks  only still peaks (the gentlest, hardly touches the music)
-    simple       only the simple network
 
 Any sample rate works, and stereo stays stereo. The result is a 32-bit float WAV file
 with the same length and sample rate.
@@ -32,7 +31,7 @@ from wav import read_channels, write_wav
 
 HERE = Path(__file__).parent
 SR = 48000  # the networks only know this sample rate
-METHODS = ("combined", "live", "gentle", "elaborate", "still_peaks", "simple")
+METHODS = ("combined", "live", "gentle", "elaborate", "still_peaks")
 
 # The networks were trained on short clips and get weaker in long ones. So long audio is
 # cut into pieces. Each piece starts earlier, so the network can listen before it counts.

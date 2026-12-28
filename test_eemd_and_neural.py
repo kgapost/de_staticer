@@ -73,7 +73,7 @@ class TestNeural(unittest.TestCase):
             np.testing.assert_allclose(neural.clean_up(x / 100, SR, model) * 100, y, atol=1e-3)
 
     def test_silence_and_wrong_sample_rate(self):
-        model = neural.load("simple")
+        model = neural.load("elaborate")
         np.testing.assert_array_equal(neural.clean_up(np.zeros(SR), SR, model), np.zeros(SR))
         with self.assertRaises(ValueError):
             neural.clean_up(np.ones(100), 44100, model)
@@ -86,12 +86,6 @@ class TestNeural(unittest.TestCase):
         for kind in neural.KINDS:
             model = neural.load(kind)
             with torch.inference_mode():
-                if kind == "simple":  # it also sees the last few blocks, so only the average is checked
-                    level, learn = torch.randn(1, 100, 9), torch.ones(100, dtype=torch.bool)
-                    learn[40:70] = False
-                    got = neural.slow_average(level, torch.tensor(neural.pause_rules(learn, [False] * 100)))
-                    torch.testing.assert_close(got[:, learn], neural.slow_average(level[:, learn]))
-                    continue
                 together = model(torch.cat([before, after], 1))
                 music = np.r_[np.ones(40, bool), np.zeros(30, bool), np.ones(40, bool)]
                 for rule, silent in ((neural.HOLD, music & False), (neural.SKIP, ~music)):

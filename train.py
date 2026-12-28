@@ -1,7 +1,6 @@
 """Train the neural networks on random music that is not in the test set.
 
     python train.py data                     make the training audio (a few minutes)
-    python train.py simple --minutes 15      train the simple network
     python train.py elaborate --minutes 45   train the elaborate network
     python train.py live-data                make longer training audio for the plugin
     python train.py live --minutes 45        train the network for the plugin
@@ -44,7 +43,6 @@ class Recipe:
 
 
 RECIPES = {
-    "simple": Recipe(("audio",), 6),
     "elaborate": Recipe(("audio",), 6),
     "live": Recipe(("live",), 24, "elaborate", 1e-3, switch=0.5),
     "gentle": Recipe(("live", "hard"), 12, "elaborate", 1e-3, switch=0.25, clean_share=0.2, protect=0.6),
@@ -102,14 +100,14 @@ def damage(y, clean, x):
 def train(kind, minutes, recipe, threads=4, device=None, out=None):
     import torch
 
-    from neural import KINDS, LIVE_KINDS, MODELS, follow_loudness, load, to_spectrum
+    from neural import LIVE_KINDS, Elaborate, MODELS, follow_loudness, load, to_spectrum
 
     torch.set_num_threads(threads)
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     torch.manual_seed(0)
     rng = np.random.default_rng(0)
     data = {name: np.load(DATA / f"{name}.npy", mmap_mode="r") for name in recipe.data}
-    model = (load(recipe.start).train() if recipe.start else KINDS[kind]()).to(device)
+    model = (load(recipe.start).train() if recipe.start else Elaborate()).to(device)
     length = int(recipe.clip * audio.SR)
     print(kind, sum(p.numel() for p in model.parameters()), "parameters on", device, recipe, flush=True)
     optimizer = torch.optim.AdamW(model.parameters(), recipe.rate, weight_decay=1e-4)
