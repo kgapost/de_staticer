@@ -2,7 +2,9 @@
 
 Remove static tones and resonances from audio without hurting the music.
 
-**Status:** five methods are written in Python and compared on the same test audio. The best ones now remove most of the static and end up closer to the clean audio than doing nothing. Still missing: listening tests and real amp recordings. To continue on another PC, go to [Continue on another PC](#continue-on-another-pc). There is a first VST3 plugin, see [The plugin](#the-plugin).
+**Status:** five methods are written in Python and compared on the same test audio. The best ones now remove most of the static and end up closer to the clean audio than doing nothing. Still missing: listening tests and real amp recordings. To continue on another PC, go to [Continue on another PC](#continue-on-another-pc). There is also a VST3 plugin, see [The plugin](#the-plugin).
+
+**Are you here to build the plugin on Windows?** Go straight to the [handout](#handout-build-the-plugin-on-windows).
 
 ## The problem
 
@@ -123,6 +125,159 @@ How to read the table:
 - It is slow: about 57 seconds for 10 seconds of audio, 6 times too slow for real time.
 - There is an [online EMD](https://sigport.org/documents/online-empirical-mode-decomposition), but we have not found a ready real-time EEMD.
 
+## Handout: build the plugin on Windows
+
+This part is for the next Claude (or person), who builds the VST3 plugin on a Windows PC. You do not need a graphics card, the training audio or any training: the trained networks are in the repo.
+
+**Where things stand**
+
+- The plugin is finished and works on Linux, in a small test program that loads it like a DAW.
+- It has **never** been compiled with Visual Studio, and never been opened in a real DAW. `setup.bat` has never run on Windows either. Finding out is your job.
+- On 28 December 2026 a fresh clone of `main` was built on Linux with the CMake commands below (without `-A x64`), and passed the check in step 4.
+
+**Your goal:** a `De-Staticer.vst3` for 64-bit Windows that passes steps 4 and 5 and works in the user's DAW.
+
+All commands are for PowerShell, in the folder of the repo.
+
+### Step 1: install the tools
+
+You need Git, CMake 3.22 or newer, 64-bit Python 3.10 to 3.13, and Visual Studio 2022 (or its Build Tools) with the C++ tools. Check first what is already there. The rest can be installed like this. Ask the user first; Windows will ask for administrator rights.
+
+```
+winget install Git.Git
+winget install Kitware.CMake
+winget install Python.Python.3.12
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+```
+
+Open a new terminal afterwards, or the new programs are not found.
+
+### Step 2: get the code
+
+Use a short folder. JUCE has long file names, and Windows often stops at 260 characters.
+
+```
+mkdir C:\dev
+cd C:\dev
+git clone https://github.com/kgapost/de_staticer.git
+cd de_staticer
+```
+
+### Step 3: build
+
+```
+cmake -S plugin -B plugin/build -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+cmake --build plugin/build --config Release --parallel
+```
+
+- The first command downloads JUCE 9.0.7 from GitHub. On Linux each command took about 1.5 minutes, and the build folder needs about 350 MB.
+- `MultiThreaded` puts the Microsoft C++ runtime into the plugin. Without it, the plugin does not load on PCs that do not have that runtime.
+- Always build `Release`. A `Debug` build is probably too slow for real time.
+- Without internet access for CMake, download JUCE 9.0.7 yourself and add `-DJUCE_FOLDER=C:/dev/JUCE`.
+
+You should then have:
+
+| What | Where |
+|---|---|
+| The plugin (a **folder**, keep it whole) | `plugin\build\DeStaticer_artefacts\Release\VST3\De-Staticer.vst3` |
+| The program for step 4 | `plugin\build\Release\try_engine.exe` |
+
+### Step 4: check the sound of the engine
+
+This compares the C++ engine with the Python network. It takes a few minutes.
+
+```
+cmd /c "setup.bat < nul"
+.venv\Scripts\python make_test_audio.py
+.venv\Scripts\python plugin\check_engine.py plugin\build\Release\try_engine.exe
+```
+
+`setup.bat` installs Python packages in `.venv` and must end with "Ready." (`< nul` skips its "press any key"). If it fails, repair it, because users need it too.
+
+| Line in the output | On Linux | Must be |
+|---|---|---|
+| 1. Difference between C++ and Python | -121 dB | below -80 dB |
+| 2. C++, follows the loudness | 62% removed, error -23.2, harm -42.7 | about the same |
+| 3. Minutes 5 to 10 | 59% removed, error -22.0, harm -42.1 | about the same |
+| 3. Load for one channel | 14% on average | clearly below 50%, because stereo needs twice as much |
+| 4. At 96 kHz: difference from 48 kHz | -76 dB | below -60 dB |
+| 4. Change above 20 kHz | -121 dB | below -70 dB |
+
+The script stops with an error if a difference in line 1 or 4 is too large. The load depends on the processor and is not checked by the script: look at it yourself. This step tests only the engine, not the plugin around it.
+
+### Step 5: check the plugin
+
+1. **It must not need the Microsoft runtime.** In a "Developer PowerShell for VS 2022", run the line below. `VCRUNTIME140.dll` and `MSVCP140.dll` must not be in the list.
+
+   ```
+   dumpbin /dependents plugin\build\DeStaticer_artefacts\Release\VST3\De-Staticer.vst3\Contents\x86_64-win\De-Staticer.vst3
+   ```
+
+2. **Run [pluginval](https://github.com/Tracktion/pluginval/releases)**, a free program that tests plugins like a strict DAW. We have not used it on this plugin yet, so it may find something new. Unpack it in `C:\dev`. Only a 0 at the end is good; the details are in `pluginval.log`.
+
+   ```
+   $p = Start-Process -Wait -PassThru C:\dev\pluginval.exe -RedirectStandardOutput C:\dev\pluginval.log '--strictness-level 5 C:\dev\de_staticer\plugin\build\DeStaticer_artefacts\Release\VST3\De-Staticer.vst3'
+   $p.ExitCode
+   ```
+
+### Step 6: install it and try it in the DAW
+
+Copy the whole folder `De-Staticer.vst3` to `C:\Program Files\Common Files\VST3` (needs administrator rights, and the DAW must be closed). Then let the DAW search for new plugins. It is listed as "De-Staticer" by "de_staticer".
+
+You probably cannot do this part alone. Ask the user to do it with you:
+
+- [ ] The plugin is found, its window opens, and it says "Working. Delay: 64 ms" in a project at 48 kHz.
+- [ ] At 96 kHz it works too. At 44.1 kHz it says "Not working: set the project to 48 or 96 kHz", and the sound passes through unchanged. That is intended.
+- [ ] The DAW corrects the delay: a track with the plugin stays in time with the other tracks, also with Bypass on.
+- [ ] Mode, Strength, Mix, Bypass and Listen to removed work without clicks. A change of Mode is heard only after about 2 seconds. That is intended.
+- [ ] After saving and opening the project, all settings are back, except Listen to removed. It is always off, so nobody renders with it by accident.
+- [ ] It works on a mono and on a stereo track.
+
+**Measure it in the DAW.** Put these three files from `test_audio\` in a 48 kHz project, with the plugin at Strength 100% and Mix 100%. Render each file on its own from its start, as a 32-bit float WAV at 48 kHz, with the same file name, into an empty folder. Then run `.venv\Scripts\python measure.py that_folder`. Expected:
+
+| File | Normal: removed / error | Gentle: removed / error |
+|---|---|---|
+| `riff1_steady.wav` | 67% / -38.9 dB | 62% / -40.1 dB |
+| `lead1_mixed.wav` | 67% / -23.1 dB | 61% / -21.3 dB |
+| `chords2_clean.wav` | - / -39.6 dB | - / -59.3 dB |
+
+Small differences are fine. The script also says that 27 files are missing, which is fine here.
+
+### If something goes wrong
+
+| Problem | Try this |
+|---|---|
+| "Filename too long" while JUCE is downloaded | Use a shorter folder, or run `git config --global core.longpaths true` (ask the user, it changes their Git settings). |
+| CMake finds no compiler | The C++ tools of Visual Studio are missing (step 1), or the terminal is older than the installation. |
+| CMake complains about the generator or platform | Delete `plugin\build` and start step 3 again. |
+| `static_assert` about `network_binSize` or `gentle_binSize` | The file is damaged. `network.bin` and `gentle.bin` must have exactly 102,800 bytes. |
+| Compiler errors in our own files | Visual Studio is stricter in some places than the Linux compiler. Make the smallest repair, and keep it correct for Linux too. |
+| Line 1 of step 4 is above -80 dB | Do not raise the limit. Look at `Four.h` (four numbers at once) and at the compiler options; `/fp:fast` must not be used. |
+| The load is much higher than 14% | Check that it is a Release build. Then look at `transform` in `Cleaner.cpp`: complex numbers can be slower with Visual Studio. |
+| The DAW does not show the plugin | Check that the whole folder was copied, that the DAW is 64-bit, and that it searches this folder. |
+
+### How the code works
+
+| File in `plugin/` | What it does |
+|---|---|
+| `Network.h/.cpp` | The network itself. Plain C++, no JUCE. |
+| `Four.h` | Calculates four numbers at once, for Intel/AMD (SSE2) and ARM (NEON). |
+| `Cleaner.h/.cpp` | Cleans one channel at 48 kHz: blocks, loudness, Strength. Spreads the work evenly over time. |
+| `Cleaner96.h/.cpp` | The same for 96 kHz, with a 48 kHz copy. |
+| `Plugin.cpp` | The JUCE part: settings, window, Mode, Mix, Bypass, delay. |
+| `network.bin`, `gentle.bin` | The two trained networks, built into the plugin. |
+| `export_weights.py` | Writes these two files. Only needed after a new training. |
+| `try_engine.cpp`, `check_engine.py` | The check of step 4. |
+
+**Do not change** the plugin codes in `CMakeLists.txt` (`Dstc`, `Dst1`), the names of the settings (`bypass`, `listen`, `mode`, `strength`, `mix`), or the order in `getStateInformation`. Saved DAW projects need them. A new setting goes at the end.
+
+### When you are done
+
+- Tell the user where the plugin is, and show the numbers of steps 4 and 5 next to the ones above.
+- Update this README: what worked, what you had to repair, which Windows, Visual Studio and DAW you used.
+- Ask the user before you commit or push. Do not commit `plugin/build/` or the finished plugin (`.gitignore` already leaves them out).
+- Before the user gives the plugin to other people: JUCE has its own licence (AGPL or commercial). The plugin is also not signed, so Windows may warn about it.
+
 ## Continue on another PC
 
 You need Git and Python 3.10 to 3.13 on Windows or Linux. (On a Mac, change `torch==2.9.1+cpu` to `torch==2.9.1` in `requirements.txt`.)
@@ -198,7 +353,7 @@ python -m unittest
 4. Train with more music (`SETS` in `train.py`) or a bigger network. Longer training alone will not help much more.
 5. Improve bands with a bigger network. More training audio alone did not help.
 6. Let a network only *find* the static and let method 1 remove it. Running one after the other already helps.
-7. Try the plugin in a DAW, and build it for Windows and Mac.
+7. Build the plugin for Windows and try it in a DAW: see the [handout](#handout-build-the-plugin-on-windows). After that, build it for Mac.
 
 ## The methods
 
@@ -216,7 +371,7 @@ All networks have about 25,700 numbers to learn, which is very small.
 
 ## The plugin
 
-`plugin/` has a VST3 plugin that applies a live network, in mono or stereo. **Mode** chooses between two: Normal removes the most, Gentle protects the music. There are also two knobs and a bypass. **Strength** makes every correction weaker, in dB. **Mix** adds the original sound (100% = only the cleaned sound). Strength is usually the better choice, because a mix brings the static back faster. With **Listen to removed** you hear only what the plugin takes away. To build it you need CMake and a C++ compiler (JUCE 9.0.7 is downloaded by itself):
+`plugin/` has a VST3 plugin that applies a live network, in mono or stereo. **Mode** chooses between two: Normal removes the most, Gentle protects the music. There are also two knobs and a bypass. **Strength** makes every correction weaker, in dB. **Mix** adds the original sound (100% = only the cleaned sound). Strength is usually the better choice, because a mix brings the static back faster. With **Listen to removed** you hear only what the plugin takes away. To build it you need CMake and a C++ compiler (JUCE 9.0.7 is downloaded by itself). For Windows, follow the [handout](#handout-build-the-plugin-on-windows). On Linux:
 
 ```
 cmake -S plugin -B plugin/build
