@@ -7,7 +7,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
-add_library(engine STATIC Network.cpp Cleaner.cpp)
+add_library(engine STATIC Network.cpp Cleaner.cpp Cleaner96.cpp)
 target_include_directories(engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 set_target_properties(engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_executable(try_engine try_engine.cpp)
@@ -32,7 +32,7 @@ juce_add_plugin(DeStaticer
     FORMATS VST3
     VST3_CATEGORIES Fx Restoration)
 target_sources(DeStaticer PRIVATE Plugin.cpp)
-juce_add_binary_data(weights SOURCES network.bin)
+juce_add_binary_data(weights SOURCES network.bin gentle.bin)
 target_compile_definitions(DeStaticer PUBLIC
     JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
 target_link_libraries(DeStaticer

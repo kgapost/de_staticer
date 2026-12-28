@@ -1,7 +1,7 @@
 """Two neural networks that remove static problems.
 
 Both look at the sound in short blocks (43 ms) and only use the past, so they could run
-live. They work up to 9 kHz; higher frequencies pass through unchanged.
+live. They work up to 20 kHz (the simple one up to 9 kHz). Higher sound passes unchanged.
 
     simple     A few small filters. For each block and frequency it chooses a volume
                between 0 and 1. It sees 0.15 s of the past, plus a slow average.
@@ -9,6 +9,8 @@ live. They work up to 9 kHz; higher frequencies pass through unchanged.
                means. It can turn a frequency down and also subtract a tone from it.
     live       The elaborate network, trained for the plugin: long audio, music that
                changes, and a volume that follows the loudness.
+    gentle     The elaborate network, trained to protect the music. It leaves more static.
+    gentle_live  The gentle network, trained for the plugin.
 """
 from pathlib import Path
 
@@ -18,7 +20,8 @@ from torch import nn
 
 SR = 48000
 WINDOW, HOP = 2048, 1024
-BINS = 384  # 9 kHz
+BINS = 848  # 19.9 kHz
+SIMPLE_BINS = 384  # 9 kHz, for the simple network
 SLOW = 0.98  # the slow average remembers about a second
 MODELS = Path(__file__).parent / "models"
 
@@ -56,6 +59,13 @@ def slow_average(level):
     return torch.stack(out, 1)
 
 
+def weaken(before, after, strength):
+    """Scale every change from one spectrum to another in dB (0 = nothing, 1 = all of it)."""
+    ratio = (after.abs() + 1e-9) / (before.abs() + 1e-9)
+    turn = torch.angle(after * before.conj())
+    return before * torch.polar(ratio**strength, strength * turn)
+
+
 def follow_loudness(x):
     """The volume of every block when the loudness is only known up to now.
 
@@ -74,20 +84,20 @@ def follow_loudness(x):
     return torch.tensor(volumes, dtype=torch.float32, device=x.device)
 
 
-def look(spectrum, volume=None):
+def look(spectrum, volume=None, bins=BINS):
     """What the networks see. Returns (features, steady spectrum, slow average level).
 
     If the volume changes from block to block, the slow average moves along with it.
     """
-    s = spectrum[..., :BINS]
+    s = spectrum[..., :bins]
     level = torch.log(s.abs() + 1e-5)
     change = 0 if volume is None else torch.log(volume)[..., None]
     slow = slow_average(level - change) + change
     around = nn.functional.avg_pool1d(slow, 25, 1, 12, count_include_pad=False)
     # Turn every frequency back by its own speed: a constant tone then nearly stands still.
     t = torch.arange(s.shape[1], device=s.device)[:, None]
-    bins = torch.arange(BINS, device=s.device)
-    turn = torch.exp(-2j * torch.pi * ((t * bins * HOP) % WINDOW) / WINDOW)
+    number = torch.arange(bins, device=s.device)
+    turn = torch.exp(-2j * torch.pi * ((t * number * HOP) % WINDOW) / WINDOW)
     steady = s * turn
     shape = steady / torch.exp(slow)  # compared with its usual level
     shape = shape / (1 + shape.abs())
@@ -105,12 +115,12 @@ class Simple(nn.Module):
         nn.init.constant_(self.out.bias, 3.0)  # start by changing almost nothing
 
     def forward(self, spectrum):
-        features, _, _, _ = look(spectrum)
+        features, _, _, _ = look(spectrum, bins=SIMPLE_BINS)
         h = features[:, :3]
         for layer in self.layers:
             h = torch.relu(layer(nn.functional.pad(h, (0, 0, 2, 0))))  # only the past
         volume = torch.sigmoid(self.out(h))[:, 0]
-        return torch.cat([spectrum[..., :BINS] * volume, spectrum[..., BINS:]], -1)
+        return torch.cat([spectrum[..., :SIMPLE_BINS] * volume, spectrum[..., SIMPLE_BINS:]], -1)
 
 
 class Elaborate(nn.Module):
@@ -148,7 +158,8 @@ class Elaborate(nn.Module):
         return torch.cat([cleaned, spectrum[..., BINS:]], -1)
 
 
-KINDS = {"simple": Simple, "elaborate": Elaborate, "live": Elaborate}
+KINDS = {"simple": Simple, "elaborate": Elaborate, "live": Elaborate, "gentle": Elaborate, "gentle_live": Elaborate}
+LIVE_KINDS = ("live", "gentle_live")  # these follow the loudness, like the plugin
 
 
 def load(kind):

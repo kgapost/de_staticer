@@ -75,7 +75,10 @@ class TestAudio(unittest.TestCase):
                     self.assertGreater(size[i - 1 : i + 2].max(), 100 * np.median(near), case["name"])
 
     def test_training_never_uses_the_test_music(self):
-        self.assertLess(train.EXAMPLES + train.CHECKS, audio.FIRST_TEST_SEED)
+        used = [range(first, first + examples + train.CHECKS) for first, examples, _ in train.SETS.values()]
+        for a, b in zip(used, used[1:]):  # and no two sets share music
+            self.assertLessEqual(a.stop, b.start)
+        self.assertLess(used[-1].stop, audio.FIRST_TEST_SEED)
 
 
 class TestScore(unittest.TestCase):

@@ -5,128 +5,169 @@
     python train.py elaborate --minutes 45   train the elaborate network
     python train.py live-data                make longer training audio for the plugin
     python train.py live --minutes 45        train the network for the plugin
+    python train.py hard-data                make long training audio with difficult static
+    python train.py static-data              make long training audio with noise, bands and subtle static
+    python train.py gentle --minutes 40      train the network that protects the music most
 """
 import argparse
 import os
 import time
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
 
 import make_test_audio as audio
+from hard_audio import make_static_example, make_hard_example
 
 DATA = Path(__file__).parent / "training_audio"
-EXAMPLES = 900
-CHECKS = 24  # extra examples that are only used to watch the progress
-SECONDS = 8
-CLIP = 6 * audio.SR  # length of one training clip
+CHECKS = 24  # extra examples per set that are only used to watch the progress
 BATCH = 4
 
-# For the live network. It starts from the elaborate network.
-LIVE_EXAMPLES = 600
-LIVE_FIRST_SEED = 2000
-LIVE_SECONDS = 32
-LIVE_CLIP = 24 * audio.SR
-SWITCH = 0.5  # share of the clips in which other music starts at some moment
+# Every set of training audio: first seed, number of examples, length in seconds.
+SETS = {"audio": (0, 900, 8), "live": (2000, 600, 32), "hard": (3000, 900, 40), "static": (4000, 900, 40)}
 
 
-def make_example(seed, seconds=SECONDS):
+@dataclass
+class Recipe:
+    """How a network is trained."""
+    data: tuple  # the sets it learns from, all equally often
+    clip: float  # length of one training clip in seconds
+    start: str = ""  # the network it starts from
+    rate: float = 3e-3  # learning rate at the beginning
+    switch: float = 0.0  # share of the clips in which other music starts at some moment
+    clean_share: float = 0.0  # share of the clips that get clean music, with nothing to repair
+    harm: float = 0.05  # how much every difference from the clean music is punished
+    protect: float = 0.0  # how much damage to the music is punished, but not static that is left
+    batch: int = BATCH
+
+
+RECIPES = {
+    "simple": Recipe(("audio",), 6),
+    "elaborate": Recipe(("audio",), 6),
+    "live": Recipe(("live",), 24, "elaborate", 1e-3, switch=0.5),
+    "gentle": Recipe(("live", "hard"), 12, "elaborate", 1e-3, switch=0.25, clean_share=0.2, protect=0.6),
+    "gentle_live": Recipe(("live", "hard", "static", "static"), 18, "gentle", 1e-3, switch=0.5, clean_share=0.2,
+                          protect=0.6, batch=2),
+}
+
+
+def make_example(job):
     """One random piece of music with one random problem, as (input, clean)."""
-    rng = np.random.default_rng([seed, 99])
-    clean, notes = audio.make_music(seed, audio.STYLES[seed % 3], seconds)
-    problem = rng.choice(audio.PROBLEMS, p=[0.1, 0.25, 0.25, 0.15, 0.25])
-    x, _ = audio.make_problem(clean, notes, seed, problem)
+    name, seed = job
+    seconds = SETS[name][2]
+    if name in ("hard", "static"):
+        x, clean = (make_hard_example if name == "hard" else make_static_example)(seed, seconds)
+    else:
+        rng = np.random.default_rng([seed, 99])
+        clean, notes = audio.make_music(seed, audio.STYLES[seed % 3], seconds)
+        problem = rng.choice(audio.PROBLEMS, p=[0.1, 0.25, 0.25, 0.15, 0.25])
+        x, _ = audio.make_problem(clean, notes, seed, problem)
     volume = 0.9 / max(np.max(np.abs(x)), np.max(np.abs(clean)))
     return np.round(np.stack([x, clean]) * volume * 32767).astype(np.int16)
 
 
-def make_live_example(seed):
-    return make_example(seed, LIVE_SECONDS)
-
-
-def make_data(live=False):
+def make_data(name):
     DATA.mkdir(exist_ok=True)
-    first, total = (LIVE_FIRST_SEED, LIVE_EXAMPLES + CHECKS) if live else (0, EXAMPLES + CHECKS)
+    first, examples, seconds = SETS[name]
+    total = examples + CHECKS
     assert first + total < audio.FIRST_TEST_SEED
-    name, make = ("live.npy", make_live_example) if live else ("audio.npy", make_example)
-    out = np.lib.format.open_memmap(DATA / name, "w+", np.int16,
-                                    (total, 2, (LIVE_SECONDS if live else SECONDS) * audio.SR))
+    out = np.lib.format.open_memmap(DATA / f"{name}.npy", "w+", np.int16, (total, 2, seconds * audio.SR))
     start = time.time()
-    with ProcessPoolExecutor(max(1, (os.cpu_count() or 2) - 2)) as pool:
-        for i, example in enumerate(pool.map(make, range(first, first + total), chunksize=4)):
+    with ProcessPoolExecutor(max(1, (os.cpu_count() or 2) - 6)) as pool:
+        for i, example in enumerate(pool.map(make_example, [(name, first + i) for i in range(total)], chunksize=4)):
             out[i] = example
             if i % 100 == 99:
                 print(f"{i + 1}/{total} examples, {time.time() - start:.0f} s", flush=True)
     out.flush()
 
 
-def train(kind, minutes, threads=4, device=None, clean_share=0.0, harm=0.05, out=None):
+def power(s):
+    """Squared size of complex numbers. Unlike abs() ** 2, it can also be learnt from near zero."""
+    return s.real**2 + s.imag**2
+
+
+def damage(y, clean, x):
+    """What is wrong with y, apart from static that is left over.
+
+    Leaving static in moves y from the clean sound towards the input x, on a straight line.
+    Everything beside that line is music that was lost or changed. All are complex spectra.
+    """
+    static = x - clean
+    left = ((y - clean) * static.conj()).real / (power(static) + 1e-12)
+    return y - clean - left.clamp(0, 1) * static
+
+
+def train(kind, minutes, recipe, threads=4, device=None, out=None):
     import torch
 
-    from neural import KINDS, MODELS, follow_loudness, load, to_spectrum
+    from neural import KINDS, LIVE_KINDS, MODELS, follow_loudness, load, to_spectrum
 
     torch.set_num_threads(threads)
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     torch.manual_seed(0)
     rng = np.random.default_rng(0)
-    # On a graphics card all audio is loaded first (1.4 GB). Otherwise it stays on the disk.
-    live = kind == "live"
-    data = torch.from_numpy(np.load(DATA / ("live.npy" if live else "audio.npy"), mmap_mode="c")).to(device)
-    model = (load("elaborate").train() if live else KINDS[kind]()).to(device)
-    examples, length = (LIVE_EXAMPLES, LIVE_CLIP) if live else (EXAMPLES, CLIP)
-    print(kind, sum(p.numel() for p in model.parameters()), "parameters on", device, flush=True)
-    best_rate = 1e-3 if live else 3e-3
-    optimizer = torch.optim.AdamW(model.parameters(), best_rate, weight_decay=1e-4)
+    data = {name: np.load(DATA / f"{name}.npy", mmap_mode="r") for name in recipe.data}
+    model = (load(recipe.start).train() if recipe.start else KINDS[kind]()).to(device)
+    length = int(recipe.clip * audio.SR)
+    print(kind, sum(p.numel() for p in model.parameters()), "parameters on", device, recipe, flush=True)
+    optimizer = torch.optim.AdamW(model.parameters(), recipe.rate, weight_decay=1e-4)
 
-    def batch(rows, starts, clean_share=0.0):
-        clips = torch.stack([data[r, :, s : s + CLIP] for r, s in zip(rows, starts)]).float() / 32767
-        clips = 0.1 * clips / (torch.sqrt(torch.mean(clips[:, :1] ** 2, -1, keepdim=True)) + 1e-4)
-        for i in np.flatnonzero(rng.random(len(rows)) < clean_share):  # nothing to repair here
-            clips[i, 0] = clips[i, 1]
-        return to_spectrum(clips[:, 0]), to_spectrum(clips[:, 1])
+    def piece(size, rng, checking):
+        """A random part of a random example."""
+        name = rng.choice([n for n in recipe.data if data[n].shape[2] >= size])
+        examples = SETS[name][1]
+        row = rng.integers(examples, examples + CHECKS) if checking else rng.integers(examples)
+        start = rng.integers(data[name].shape[2] - size + 1)
+        return torch.from_numpy(np.array(data[name][row, :, start : start + size])).to(device).float() / 32767
 
-    def live_batch(rows, rng):
-        """Long clips. In some, one to three times, other music starts."""
-        clips = torch.zeros(len(rows), 2, LIVE_CLIP, device=device)
-        for i, row in enumerate(rows):
-            cuts = [0, LIVE_CLIP]
-            if rng.random() < SWITCH:
-                cuts = [0, *sorted(rng.integers(2 * audio.SR, LIVE_CLIP - 2 * audio.SR, rng.integers(1, 4))), LIVE_CLIP]
+    def batch(rng, checking=False):
+        """Random clips. In some, one to three times, other music starts."""
+        clips = torch.zeros(recipe.batch, 2, length, device=device)
+        for clip in clips:
+            cuts = [0, length]
+            if rng.random() < recipe.switch:
+                cuts[1:1] = sorted(rng.integers(2 * audio.SR, length - 2 * audio.SR, rng.integers(1, 4)))
             for start, end in zip(cuts[:-1], cuts[1:]):
-                source = data[row, :, (s := rng.integers(data.shape[2] - (end - start))) : s + end - start]
-                clips[i, :, start:end] = source.float() / 32767 * 10 ** (rng.uniform(-10, 0) / 20)
-                row = rng.integers(LIVE_EXAMPLES) if row < LIVE_EXAMPLES else rng.integers(LIVE_EXAMPLES, len(data))
-        volume = follow_loudness(clips[:, 0])
-        return *(to_spectrum(c) * volume[..., None] for c in (clips[:, 0], clips[:, 1])), volume
+                change = 10 ** (rng.uniform(-10, 0) / 20) if recipe.switch else 1
+                clip[:, start:end] = piece(end - start, rng, checking) * change
+            if rng.random() < recipe.clean_share:
+                clip[0] = clip[1]
+        if kind in LIVE_KINDS:  # the loudness is only known up to now
+            volume = follow_loudness(clips[:, 0])
+            return *(to_spectrum(c) * volume[..., None] for c in (clips[:, 0], clips[:, 1])), volume
+        clips = 0.1 * clips / (torch.sqrt(torch.mean(clips[:, :1] ** 2, -1, keepdim=True)) + 1e-4)
+        return to_spectrum(clips[:, 0]), to_spectrum(clips[:, 1])
 
     def loss_of(x, clean, *volume):
         """Difference in loudness and in shape. Quiet sounds count too (power 0.3)."""
         y = model(x, *volume)
         small = 1e-6
-        y_size, c_size, x_size = ((s.real**2 + s.imag**2 + small) ** 0.5 for s in (y, clean, x))
+        y_size, c_size, x_size = ((power(s) + small) ** 0.5 for s in (y, clean, x))
         loudness = (y_size**0.3 - c_size**0.3) ** 2
-        shape = (y * y_size**-0.7 - clean * c_size**-0.7).abs() ** 2
+        shape = power(y * y_size**-0.7 - clean * c_size**-0.7)
         # Moments where the problem is really there count more.
         weight = 1 + 3 * (x_size > 1.4 * c_size)
         loss = torch.mean(weight * (loudness + 0.5 * shape))
         # The part above hardly notices small changes of loud music. This part does.
         # The root keeps a few very bad examples from deciding everything.
-        wrong = ((y - clean).abs() ** 2).sum((1, 2)) / (clean.abs() ** 2).sum((1, 2))
-        return loss + harm * torch.mean((wrong + 1e-6) ** 0.5)
+        music = power(clean).sum((1, 2)) + small
+        for weight, wrong in ((recipe.harm, y - clean), (recipe.protect, damage(y, clean, x))):
+            loss = loss + weight * torch.mean((power(wrong).sum((1, 2)) / music + small) ** 0.5)
+        return loss
 
     def check():
         model.eval()
         with torch.inference_mode():
-            rows, same = np.arange(examples, examples + CHECKS), np.random.default_rng(1)
-            values = [loss_of(*(live_batch(r, same) if live else batch(r, [0] * len(r)))).item()
-                      for r in np.split(rows, CHECKS // BATCH)]
+            same = np.random.default_rng(1)
+            values = [loss_of(*batch(same, True)).item() for _ in range(CHECKS * len(data) // recipe.batch)]
         model.train()
         return float(np.mean(values))
 
     out = Path(out or MODELS / f"{kind}.pt")
     out.parent.mkdir(parents=True, exist_ok=True)
-    start, step, best, last_check = time.time(), 0, np.inf, 0.0
+    start, step, skipped, best, last_check = time.time(), 0, 0, np.inf, 0.0
     print(f"before training: {check():.5f}", flush=True)
     while True:
         done = (time.time() - start) / (60 * minutes)
@@ -139,14 +180,15 @@ def train(kind, minutes, threads=4, device=None, clean_share=0.0, harm=0.05, out
         if done >= 1:
             break
         for group in optimizer.param_groups:  # warm up, then slow down smoothly
-            group["lr"] = best_rate * min(1, (step + 1) / 100) * (0.02 + 0.98 * np.cos(done * np.pi / 2) ** 2)
-        rows = rng.integers(examples, size=BATCH)
-        loss = loss_of(*(live_batch(rows, rng) if live else
-                         batch(rows, rng.integers(data.shape[2] - length, size=BATCH), clean_share)))
+            group["lr"] = recipe.rate * min(1, (step + 1) / 100) * (0.02 + 0.98 * np.cos(done * np.pi / 2) ** 2)
+        loss = loss_of(*batch(rng))
         optimizer.zero_grad()
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        optimizer.step()
+        if torch.isfinite(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)):
+            optimizer.step()
+        else:  # one invalid step would ruin the network for good
+            skipped += 1
+            print(f"step {step}: invalid, skipped ({skipped} so far), loss {loss.item()}", flush=True)
         step += 1
     print(f"best: {best:.5f}", flush=True)
 
@@ -154,17 +196,21 @@ def train(kind, minutes, threads=4, device=None, clean_share=0.0, harm=0.05, out
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("what", choices=["data", "simple", "elaborate", "live-data", "live"])
+    parser.add_argument("what", choices=["data", "live-data", "hard-data", "static-data", *RECIPES])
     parser.add_argument("--minutes", type=float, default=15)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--device", help="cuda or cpu (default: cuda if there is one)")
-    parser.add_argument("--clean-share", type=float, default=0.0,
-                        help="replace this share of the inputs by clean music")
-    parser.add_argument("--harm", type=float, default=0.05,
-                        help="how much every change of the music is punished")
     parser.add_argument("--out", help="where to save the network (default: models/)")
+    recipe = parser.add_argument_group("changes to the recipe (see Recipe in this file)")
+    recipe.add_argument("--data", nargs="+", choices=SETS)
+    recipe.add_argument("--clip", type=float)
+    recipe.add_argument("--start", choices=RECIPES)
+    for name in ("--rate", "--switch", "--clean-share", "--harm", "--protect"):
+        recipe.add_argument(name, type=float)
+    recipe.add_argument("--batch", type=int)
     args = parser.parse_args()
-    if args.what in ("data", "live-data"):
-        make_data(args.what == "live-data")
+    if args.what.endswith("data"):
+        make_data({"data": "audio", "live-data": "live", "hard-data": "hard", "static-data": "static"}[args.what])
     else:
-        train(args.what, args.minutes, args.threads, args.device, args.clean_share, args.harm, args.out)
+        changes = {k: v for k, v in vars(args).items() if k in Recipe.__annotations__ and v is not None}
+        train(args.what, args.minutes, replace(RECIPES[args.what], **changes), args.threads, args.device, args.out)

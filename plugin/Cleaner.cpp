@@ -66,7 +66,7 @@ void Cleaner::process (float* samples, int count)
 
 void Cleaner::workUntil (int now)
 {
-    while (nextStep < Network::numSteps && (long) costDone * networkTime < (long) costTotal * now)
+    while (nextStep < Network::numSteps && (long long) costDone * networkTime < (long long) costTotal * now)
     {
         costDone += Network::costOf (nextStep);
         network.step (nextStep++);
@@ -130,6 +130,16 @@ void Cleaner::finishBlock()
     if (! silent)
     {
         network.end (re, im);
+        if (strength < 1.0f)
+            for (int b = 0; b < Network::bins; ++b)
+            {
+                const std::complex<float> before = volume * spectrum[(size_t) b], after (re[b], im[b]);
+                const float ratio = (std::abs (after) + 1e-9f) / (std::abs (before) + 1e-9f);
+                const auto part = before * std::polar (std::pow (ratio, strength),
+                                                       strength * std::arg (after * std::conj (before)));
+                re[b] = part.real();
+                im[b] = part.imag();
+            }
         for (int b = 0; b < Network::bins; ++b)
         {
             const std::complex<float> v (re[b] / volume, b == 0 ? 0.0f : im[b] / volume);

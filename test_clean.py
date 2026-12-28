@@ -57,6 +57,35 @@ class TestClean(unittest.TestCase):
                 self.assertEqual(result["delay_ms"], 0, method)
             self.assertEqual(source.read_bytes(), before)
 
+            command = [sys.executable, clean.HERE / "clean.py", source, "-o", target, "-m", "still_peaks", "--mix"]
+            mixed = {}
+            for mix in ("0", "25", "100"):
+                subprocess.run([*command, mix], check=True, capture_output=True)
+                mixed[mix] = read_channels(target / "my song.wav")[0]
+            np.testing.assert_allclose(mixed["0"], read_channels(source)[0], atol=1e-7)
+            np.testing.assert_allclose(mixed["25"], 0.75 * mixed["0"] + 0.25 * mixed["100"], atol=1e-6)
+            subprocess.run([*command, "25", "--listen-removed"], check=True, capture_output=True)
+            removed = read_channels(target / "my song_removed.wav")[0]
+            self.assertGreater(np.max(np.abs(removed)), 1e-4)
+            np.testing.assert_allclose(removed + mixed["25"], mixed["0"], atol=1e-6)
+            for name, wanted in (("0", mixed["0"]), ("99.999", mixed["100"])):
+                subprocess.run([*command, "100", "--strength", name], check=True, capture_output=True)
+                np.testing.assert_allclose(read_channels(target / "my song.wav")[0], wanted, atol=1e-4)
+            self.assertNotEqual(subprocess.run([*command, "101"], capture_output=True).returncode, 0)
+
+            # 96 kHz must give the same as 48 kHz.
+            for new in (SR, 2 * SR):
+                part = Path(folder) / f"{new}.wav"
+                write_wav(part, clean.resample(x, rate, new)[: 10 * new], new)
+                subprocess.run([sys.executable, clean.HERE / "clean.py", part, "-o", target, "-m", "gentle"],
+                               check=True, capture_output=True)
+            low, high = (read_channels(target / f"{new}.wav") for new in (SR, 2 * SR))
+            self.assertEqual((high[1], len(high[0])), (2 * SR, 20 * SR))
+            difference = clean.resample(high[0][:, 0], 2 * SR, SR)[: 10 * SR] - low[0][:, 0]
+            self.assertLess(np.sum(difference**2), 1e-5 * np.sum(low[0] ** 2))
+            (Path(folder) / f"{SR}.wav").unlink()
+            (Path(folder) / f"{2 * SR}.wav").unlink()
+
             write_wav(source, 0.1 * np.ones(100), rate)  # very short, and mono
             (Path(folder) / "broken.wav").write_bytes(b"no audio")
             done = subprocess.run([sys.executable, clean.HERE / "clean.py", folder, "-o", target],

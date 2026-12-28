@@ -37,6 +37,7 @@ NAMES = {
     "simple": "Simple neural network",
     "elaborate": "Elaborate neural network",
     "combined": "Still peaks, then the elaborate network",
+    "gentle": "Still peaks, then the gentle network",
 }
 
 
@@ -57,14 +58,15 @@ def run(method, x, items):
     if method.startswith("eemd"):
         from eemd import clean_up
         return clean_up(x, audio.SR, wobble=method == "eemd_wobble")[0]
-    if method == "combined":
-        return run("elaborate", run("still_peaks", x, items), items)
+    if method in ("combined", "gentle"):
+        x = run("still_peaks", x, items)
     import torch
     import neural
     torch.set_num_threads(1)
-    if method not in run.models:
-        run.models[method] = neural.load(method)
-    return neural.clean_up(x, audio.SR, run.models[method])
+    kind = "elaborate" if method == "combined" else method
+    if kind not in run.models:
+        run.models[kind] = neural.load(kind)
+    return neural.clean_up(x, audio.SR, run.models[kind])
 
 
 run.models = {}
@@ -100,7 +102,7 @@ def real_time(method, seconds):
         return "Yes, no delay"
     if method == "still_peaks":
         return "Partly: the cuts have no delay, but it must listen to the music first"
-    if method == "combined":
+    if method in ("combined", "gentle"):
         return "Partly, like still peaks, plus the delay of the network"
     if seconds > 5:
         return f"No, {seconds / 10:.0f}x too slow" if seconds > 10 else "No, too close to the limit"

@@ -9,6 +9,8 @@ import torch
 
 import eemd
 import neural
+import train
+from hard_audio import make_static_example, make_hard_example
 
 SR = 48000
 
@@ -75,6 +77,29 @@ class TestNeural(unittest.TestCase):
         np.testing.assert_array_equal(neural.clean_up(np.zeros(SR), SR, model), np.zeros(SR))
         with self.assertRaises(ValueError):
             neural.clean_up(np.ones(100), 44100, model)
+
+    def test_strength_scales_the_change_in_db(self):
+        x = torch.randn(1, 20, 50, dtype=torch.complex64, generator=torch.Generator().manual_seed(0))
+        y = 0.01 * x  # 40 dB quieter
+        for strength, wanted in ((0, x), (0.5, 0.1 * x), (1, y)):
+            torch.testing.assert_close(neural.weaken(x, y, strength), wanted, atol=1e-5, rtol=1e-3)
+
+    def test_damage_ignores_static_that_is_left(self):
+        rng = torch.Generator().manual_seed(0)
+        clean, static, other = torch.randn(3, 1, 20, 50, dtype=torch.complex64, generator=rng)
+        x = clean + static
+        for left in (0, 0.4, 1):
+            self.assertLess(train.damage(clean + left * static, clean, x).abs().max(), 1e-5)
+        # Removing more than the static, or changing clean music, is damage.
+        torch.testing.assert_close(train.damage(clean - 0.5 * static, clean, x), -0.5 * static)
+        torch.testing.assert_close(train.damage(clean + other, clean, clean), other)
+
+    def test_hard_examples(self):
+        for seed, make in [(s, m) for s in range(6000, 6004) for m in (make_hard_example, make_static_example)]:
+            x, clean = make(seed, 4)
+            self.assertEqual((len(x), len(clean)), (4 * SR, 4 * SR))
+            self.assertTrue(np.all(np.isfinite(x)) and np.any(clean))
+            np.testing.assert_array_equal(make(seed, 4)[0], x)
 
 
 if __name__ == "__main__":

@@ -102,24 +102,24 @@ void Network::begin (const float* re, const float* im, bool oddBlock)
     }
 }
 
-int Network::costOf (int s)  // multiplications, divided by 384
+int Network::costOf (int s)  // multiplications, divided by 16
 {
-    if (s < 24)  return 5 * 9;
-    if (s < 48)  return size * 5;
-    if (s < 72)  return 3 * memory * (size + memory) / 24;
-    if (s < 96)  return (size + memory) * 7;
-    if (s < 120) return 3 * memory * (size + memory) / 24;
-    return (size + memory) * 5;
+    if (s < 24)               return 5 * 9 * groups;
+    if ((s -= 24) < 24)       return size * 5 * groups;
+    if ((s -= 24) < groups)   return 3 * memory * (size + memory);
+    if ((s -= groups) < 24)   return (size + memory) * 7 * groups;
+    if ((s -= 24) < groups)   return 3 * memory * (size + memory);
+    return (size + memory) * 5 * groups;
 }
 
 void Network::step (int s)
 {
-    if (s < 24)       convolve (before0, features, first, s, true);
-    else if (s < 48)  convolve (before2, first, a, s - 24, true);
-    else if (s < 72)  remember (memory1, a, a, size, (s - 48) * lane);
-    else if (s < 96)  convolve (between, a, c, s - 72, true);
-    else if (s < 120) remember (memory2, c, c, size, (s - 96) * lane);
-    else              convolve (out, c, result, s - 120, false);
+    if (s < 24)                    convolve (before0, features, first, s, true);
+    else if ((s -= 24) < 24)       convolve (before2, first, a, s, true);
+    else if ((s -= 24) < groups)   remember (memory1, a, a, size, s * lane);
+    else if ((s -= groups) < 24)   convolve (between, a, c, s, true);
+    else if ((s -= 24) < groups)   remember (memory2, c, c, size, s * lane);
+    else                           convolve (out, c, result, s - groups, false);
 }
 
 void Network::end (float* re, float* im)

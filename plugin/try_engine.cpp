@@ -1,6 +1,6 @@
-// try_engine weights.bin in.f32 out.f32 buffer_size [fixed_volume]
+// try_engine weights.bin in.f32 out.f32 buffer_size [fixed_volume, 0 = none] [rate] [strength]
 // Cleans raw 32-bit float audio as a DAW would, and prints how long it took.
-#include "Cleaner.h"
+#include "Cleaner96.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -18,16 +18,11 @@ static std::vector<float> load (const char* path)
     return x;
 }
 
-int main (int argc, char** argv)
+template <typename Engine>
+static int run (Engine& cleaner, std::vector<float> x, char** argv, double rate)
 {
-    if (argc < 5) { std::puts ("try_engine weights.bin in.f32 out.f32 buffer_size [fixed_volume]"); return 1; }
-    const auto weights = load (argv[1]);
-    if (weights.size() != Network::numWeights) { std::puts ("wrong weights file"); return 1; }
-    auto x = load (argv[2]);
     const auto length = x.size();
-    x.resize (length + Cleaner::delay, 0.0f);
-    Cleaner cleaner (weights.data());
-    if (argc > 5) cleaner.setFixedVolume ((float) std::atof (argv[5]));
+    x.resize (length + Engine::delay, 0.0f);
     const auto size = (size_t) std::max (1, std::atoi (argv[4]));
     std::vector<double> times;
     for (size_t i = 0; i < x.size(); i += size)
@@ -39,9 +34,28 @@ int main (int argc, char** argv)
     double total = 0.0;
     for (auto t : times) total += t;
     std::sort (times.begin(), times.end());
-    const double buffer = (double) size / 48000.0;
-    std::printf ("%.2f %.2f %.2f\n", 100 * total * 48000.0 / (double) x.size(),
+    const double buffer = (double) size / rate;
+    std::printf ("%.2f %.2f %.2f\n", 100 * total * rate / (double) x.size(),
                  100 * times[times.size() * 999 / 1000] / buffer, 100 * times.back() / buffer);
     std::ofstream (argv[3], std::ios::binary)
-        .write (reinterpret_cast<const char*> (x.data() + Cleaner::delay), (long) (length * 4));
+        .write (reinterpret_cast<const char*> (x.data() + Engine::delay), (long) (length * 4));
+    return 0;
+}
+
+int main (int argc, char** argv)
+{
+    if (argc < 5) { std::puts ("try_engine weights.bin in.f32 out.f32 buffer_size [fixed_volume, 0 = none] [rate] [strength]"); return 1; }
+    const auto weights = load (argv[1]);
+    if (weights.size() != Network::numWeights) { std::puts ("wrong weights file"); return 1; }
+    const float strength = argc > 7 ? (float) std::atof (argv[7]) : 1.0f;
+    if (argc > 6 && std::atoi (argv[6]) == 96000)
+    {
+        Cleaner96 cleaner (weights.data());
+        cleaner.setStrength (strength);
+        return run (cleaner, load (argv[2]), argv, 96000.0);
+    }
+    Cleaner cleaner (weights.data());
+    cleaner.setStrength (strength);
+    if (argc > 5) cleaner.setFixedVolume ((float) std::atof (argv[5]));
+    return run (cleaner, load (argv[2]), argv, 48000.0);
 }

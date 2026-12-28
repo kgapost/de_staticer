@@ -5,6 +5,7 @@
 1. Both must give the same sound, with a fixed volume and when following the loudness.
 2. The plugin cannot know the loudness of the whole file. How much quality does that cost?
 3. Ten minutes without a break: does it still work as well at the end?
+4. At 96 kHz it must do the same as at 48 kHz, and leave everything above 20 kHz alone.
 """
 import json
 import os
@@ -20,6 +21,7 @@ import torch
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE.parent))
 import neural
+from clean import resample
 from measure import average, score
 from wav import read_wav
 
@@ -27,23 +29,25 @@ AUDIO = HERE.parent / "test_audio"
 SR = neural.SR
 
 
-def engine(x, buffer_size=64, volume=None):
+def engine(x, buffer_size=64, volume=None, rate=SR, strength=1):
     """Return (cleaned audio, (average, 99.9 %, highest) load of one core in %)."""
     with tempfile.TemporaryDirectory() as folder:
         source, target = Path(folder) / "in.f32", Path(folder) / "out.f32"
         np.asarray(x, "<f4").tofile(source)
         command = [sys.argv[1], HERE / "network.bin", source, target, str(buffer_size)]
-        done = subprocess.run(command + ([repr(float(volume))] if volume else []),
+        done = subprocess.run(command + [repr(float(volume or 0)), str(rate), str(strength)],
                               check=True, capture_output=True, text=True)
         return np.fromfile(target, "<f4").astype(float), tuple(map(float, done.stdout.split()))
 
 
-def python_live(x, model):
+def python_live(x, model, strength=1):
     """The Python network, following the loudness like the plugin."""
     with torch.inference_mode():
         wave = torch.from_numpy(np.asarray(x, np.float32))[None]
         volume = neural.follow_loudness(wave)
-        y = model(neural.to_spectrum(wave) * volume[..., None], volume) / volume[..., None]
+        before = neural.to_spectrum(wave) * volume[..., None]
+        after = model(before, volume)
+        y = (after if strength == 1 else neural.weaken(before, after, strength)) / volume[..., None]
         return neural.to_audio(y, len(x))[0].numpy().astype(float)
 
 
@@ -57,9 +61,10 @@ def main():
     worst = -np.inf
     for name, size in (("riff1_mixed", 1), ("lead1_mixed", 64), ("chords2_clean", 777), ("riff2_steady", 4096)):
         x = sound[name]
-        for python, volume in ((neural.clean_up(x, SR, model), 0.1 / np.sqrt(np.mean(x**2))),
-                               (python_live(x, model), None)):
-            cpp, _ = engine(x, size, volume)
+        for python, volume, strength in ((neural.clean_up(x, SR, model), 0.1 / np.sqrt(np.mean(x**2)), 1),
+                                         (python_live(x, model), None, 1),
+                                         (python_live(x, model, 0.5), None, 0.5)):
+            cpp, _ = engine(x, size, volume, strength=strength)
             worst = max(worst, 10 * np.log10(np.sum((cpp - python) ** 2) / np.sum(python**2)))
     print(f"1. Largest difference between C++ and Python: {worst:.0f} dB")
 
@@ -87,7 +92,23 @@ def main():
                    for i, n in enumerate(order[: len(names)])})
     print(f"   Load for one channel, 64-sample buffers: {load[0]:.0f}% on average, "
           f"{load[1]:.0f}% in the slowest 1 of 1000 buffers, {load[2]:.0f}% at worst")
-    if worst > -80:
+
+    loads, differences, above = [], [], []
+    for name, size in (("riff1_mixed", 1), ("lead1_mixed", 64), ("chords2_clean", 777), ("riff2_steady", 4096)):
+        x = resample(sound[name], SR, 2 * SR)[: 2 * len(sound[name])]
+        high = np.fft.rfft(np.random.default_rng(0).standard_normal(len(x)) * 0.01)
+        high[np.fft.rfftfreq(len(x), 0.5 / SR) < 30000] = 0
+        x += np.fft.irfft(high, len(x))
+        y, load = engine(x, size, rate=2 * SR)
+        loads.append(load[0])
+        # The filter delays the 48 kHz copy by 15 samples, so the network sees other blocks.
+        wanted = engine(np.pad(sound[name], (15, 0)), size)[0][15:]
+        differences.append(10 * np.log10(np.sum((resample(y, 2 * SR, SR)[: len(wanted)] - wanted) ** 2) / np.sum(wanted**2)))
+        change = np.abs(np.fft.rfft((y - x) * np.hanning(len(x)))) ** 2
+        above.append(10 * np.log10(np.sum(change[len(change) * 20 // 48 :]) * 2 / len(x) / np.sum(x**2)))
+    print(f"4. At 96 kHz: difference from 48 kHz {max(differences):.0f} dB, change above 20 kHz "
+          f"{max(above):.0f} dB, load {max(loads[1:]):.0f}%")
+    if worst > -80 or max(differences) > -60 or max(above) > -70:
         sys.exit("The C++ engine does not match the Python network.")
 
 

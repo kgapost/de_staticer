@@ -6,7 +6,7 @@
 class Network
 {
 public:
-    static constexpr int bins = 384;       // up to 9 kHz
+    static constexpr int bins = 848;       // up to 19.9 kHz
     static constexpr int numWeights = 25700;
 
     explicit Network (const float* weights);   // numWeights numbers, from export_weights.py
@@ -18,13 +18,15 @@ public:
     // One block is: begin(), then all steps in order, then end(). The steps are small
     // pieces of similar size, so the work can be spread over time.
     void begin (const float* re, const float* im, bool oddBlock);
-    static constexpr int numSteps = 24 + 24 + 24 + 24 + 24 + 4;
+    static constexpr int lane = 16, groups = bins / lane;  // the memory works on 16 frequencies at once
+    static constexpr int numSteps = 24 + 24 + groups + 24 + groups + 4;
     static int costOf (int step);
     void step (int index);
     void end (float* re, float* im);
 
 private:
-    static constexpr int size = 24, memory = 32, pad = 8, lane = 16, stride = bins + 2 * pad;
+    static_assert (bins % lane == 0);
+    static constexpr int size = 24, memory = 32, pad = 8, stride = bins + 2 * pad;
 
     struct Rows  // channels x frequencies, with zeros at both sides
     {

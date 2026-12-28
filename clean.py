@@ -3,11 +3,15 @@
     python clean.py song.wav                    writes cleaned/song.wav
     python clean.py song.wav riff.wav -o out    several files, into the folder out
     python clean.py my_folder                   every WAV file in a folder
-    python clean.py song.wav -m elaborate       choose another method
+    python clean.py song.wav -m gentle          choose another method
+    python clean.py song.wav --strength 50      a weaker correction
+    python clean.py song.wav --mix 80           80% cleaned sound and 20% original
+    python clean.py song.wav --listen-removed   also writes cleaned/song_removed.wav
 
 Methods:
     combined     finds and removes still peaks, then the elaborate network (removes the most)
-    live         the same with the live network, for files in which the static changes
+    live         the same with the network of the plugin
+    gentle       leaves some static in, but protects the music as well as possible
     elaborate    only the elaborate network
     still_peaks  only still peaks (the gentlest, hardly touches the music)
     simple       only the simple network
@@ -27,7 +31,7 @@ from wav import read_channels, write_wav
 
 HERE = Path(__file__).parent
 SR = 48000  # the networks only know this sample rate
-METHODS = ("combined", "live", "elaborate", "still_peaks", "simple")
+METHODS = ("combined", "live", "gentle", "elaborate", "still_peaks", "simple")
 
 # The networks were trained on short clips and get weaker in long ones. So long audio is
 # cut into pieces. Each piece starts earlier, so the network can listen before it counts.
@@ -78,15 +82,30 @@ def run_network(x, model):
     return out
 
 
-def clean_channel(x, sr, method, model=None):
+def soften(x, y, strength):
+    """Apply only a part of the correction from x to y (both at 48 kHz). 1 is all of it.
+
+    Every correction is scaled in dB: with 0.5, a frequency that was turned down by 30 dB
+    is turned down by 15 dB. A mix with the original would leave only 6 dB.
+    """
+    if strength == 1 or len(x) == 0:
+        return y
+    import torch
+    from neural import to_audio, to_spectrum, weaken
+    before, after = (to_spectrum(torch.from_numpy(np.asarray(v, float))[None]) for v in (x, y))
+    return to_audio(weaken(before, after, strength), len(x))[0].numpy()
+
+
+def clean_channel(x, sr, method, model=None, strength=1):
     """Clean one channel of any sample rate."""
     before = resample(x, sr, SR)
     y = before
-    if method in ("combined", "live", "still_peaks"):
+    if method in ("combined", "live", "gentle", "still_peaks"):
         from still_peaks import clean_up
         y = clean_up(y, SR)[0]
     if model is not None:
         y = run_network(y, model)
+    y = soften(before, y, strength)
     if sr == SR:
         return y
     # Only the change is converted back, so everything else stays exactly as it was.
@@ -121,13 +140,23 @@ def main():
     parser.add_argument("-o", "--output", type=Path, default=Path("cleaned"),
                         help="folder for the results (default: cleaned)")
     parser.add_argument("-m", "--method", choices=METHODS, default="combined")
+    parser.add_argument("--strength", type=float, default=100, metavar="PERCENT",
+                        help="how much of every correction is applied, in dB (default: 100)")
+    parser.add_argument("--mix", type=float, default=100, metavar="PERCENT",
+                        help="share of the cleaned sound, the rest is the original (default: 100)")
+    parser.add_argument("--listen-removed", action="store_true",
+                        help="also write what was removed (the original minus the result)")
     args = parser.parse_args()
+    if not (0 <= args.mix <= 100 and 0 <= args.strength <= 100):
+        parser.error("--mix and --strength must be between 0 and 100")
 
     files = find_files(args.inputs)
     names = [f.name.lower() for f in files]
+    if args.listen_removed:
+        names += [f"{f.stem}_removed{f.suffix}".lower() for f in files]
     twice = sorted({n for n in names if names.count(n) > 1})
     if twice:
-        sys.exit(f"Several files have the same name: {', '.join(twice)}. Clean them one by one.")
+        sys.exit(f"Several files would have the same name: {', '.join(twice)}. Clean them one by one.")
     if any(f.resolve().parent == args.output.resolve() for f in files):
         sys.exit("The output folder must be a different folder, so the originals stay safe.")
 
@@ -140,8 +169,11 @@ def main():
             x, sr = read_channels(path)
             if not np.all(np.isfinite(x)):
                 raise ValueError(f"{path}: contains invalid samples")
-            channels = [clean_channel(c, sr, args.method, model) for c in x.T]
-            write_wav(args.output / path.name, np.stack(channels, axis=1), sr)
+            y = np.stack([clean_channel(c, sr, args.method, model, args.strength / 100) for c in x.T], axis=1)
+            y = x + args.mix / 100 * (y - x)
+            write_wav(args.output / path.name, y, sr)
+            if args.listen_removed:
+                write_wav(args.output / f"{path.stem}_removed{path.suffix}", x - y, sr)
         except (ValueError, OSError) as problem:
             failed += 1
             print(f"FAILED  {problem}", flush=True)
