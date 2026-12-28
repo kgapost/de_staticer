@@ -25,6 +25,9 @@ HOP = 1024
 MIN_SECONDS = 2  # shorter audio does not have enough notes to compare
 LOW, HIGH = 200.0, 9000.0  # where we look for problems, in Hz
 
+EMPTY = 1e-5  # a pause 50 dB quieter than the music has nothing to repair
+MIN_PAUSE = 0.25  # seconds
+
 SAME_NOTE = 0.5  # moving notes score below 0.2 here, one long note above 0.9
 
 # Tones
@@ -53,6 +56,30 @@ def spectrogram_db(x):
     return 20 * np.log10(np.abs(np.fft.rfft(frames * np.hanning(WINDOW), axis=1)) + 1e-9)
 
 
+def find_playing(x, sr):
+    """False in empty pauses, true everywhere else, for every sample.
+
+    The static of an amp often stops in a pause too. Without this, it would not be "always there".
+    """
+    step = int(0.005 * sr)
+    count = len(x) // step
+    power = np.mean(x[: count * step].reshape(-1, step) ** 2, axis=1)
+    music = np.mean(power[power >= 1e-3 * np.mean(power)])
+    empty = np.pad((power < EMPTY * music).astype(int), 1)
+    playing = np.ones(len(x), bool)
+    for start, end in zip(np.flatnonzero(np.diff(empty) == 1), np.flatnonzero(np.diff(empty) == -1)):
+        if end - start >= MIN_PAUSE / 0.005:
+            playing[start * step : len(x) if end == count else end * step] = False
+    return playing
+
+
+def without_pauses(playing, first, step, count):
+    """Which of count windows, the first one starting at sample first, do not touch a pause."""
+    before = np.concatenate([[0], np.cumsum(~playing)])
+    start = first + step * np.arange(count)
+    return before[np.clip(start + WINDOW, 0, len(playing))] == before[np.clip(start, 0, len(playing))]
+
+
 def harmonic_pattern(level, sr):
     """The fine pattern of peaks in each row, without its loudness or tone colour."""
     freqs = np.fft.rfftfreq(WINDOW, 1 / sr)
@@ -62,18 +89,20 @@ def harmonic_pattern(level, sr):
     return pattern / (np.linalg.norm(pattern, axis=1, keepdims=True) + 1e-9)
 
 
-def is_one_long_note(x, sr):
+def is_one_long_note(x, sr, playing):
     """True if the pattern of harmonics is still the same a few seconds later.
 
     Then the notes do not move, and a still peak is probably just part of the note.
     """
     pattern = harmonic_pattern(spectrogram_db(x)[2:-2], sr)
+    use = without_pauses(playing, 2 * HOP - WINDOW // 2, HOP, len(pattern))
     alike = []
     for seconds in (1.5, 2.5, 3.5, 5.0):
         gap = int(seconds * sr / HOP)
-        if gap < len(pattern):
-            alike.append(np.median(np.sum(pattern[gap:] * pattern[:-gap], axis=1)))
-    return np.median(alike) > SAME_NOTE
+        both = use[gap:] & use[:-gap]
+        if both.any():
+            alike.append(np.median(np.sum(pattern[gap:] * pattern[:-gap], axis=1)[both]))
+    return bool(alike) and np.median(alike) > SAME_NOTE
 
 
 # ---------- added tones ----------
@@ -86,7 +115,7 @@ def loudness_curve(x, sr):
     return curve / (np.sqrt(np.mean(curve**2)) + 1e-12)
 
 
-def steady_peaks(x, sr, one_long_note):
+def steady_peaks(x, sr, one_long_note, playing):
     """Narrow peaks that are always there, or stand out when the music pauses.
 
     The harmonics of one long note are always there too. So in that case only a real
@@ -94,6 +123,9 @@ def steady_peaks(x, sr, one_long_note):
     """
     freqs = np.fft.rfftfreq(WINDOW, 1 / sr)
     level = spectrogram_db(x)[2:-2]
+    use = without_pauses(playing, 2 * HOP - WINDOW // 2, HOP, len(level))
+    centres = np.minimum(np.arange(2, 2 + len(level)) * HOP, len(x) - 1)[use]
+    level = level[use]
 
     def peaks_of(spectrum):  # (how far it stands out, bin), strongest first
         found = []
@@ -109,7 +141,6 @@ def steady_peaks(x, sr, one_long_note):
     order = np.argsort(fullness)[: max(8, len(level) // 50)]
     quiet = np.median(level[order], axis=0)
     # Some tones follow the loudness of the music. Relative to it, they are steady.
-    centres = np.minimum(np.arange(2, 2 + len(level)) * HOP, len(x) - 1)
     loud = 20 * np.log10(loudness_curve(x, sr)[centres] + 1e-3)
     relative = (level - loud[:, None])[loud > -30]
 
@@ -132,13 +163,15 @@ def cut_in_frames(x):
     return np.lib.stride_tricks.sliding_window_view(x, WINDOW)[:: WINDOW // 8] * np.hanning(WINDOW)
 
 
-def fit_tone(frames, curve, sr, freq):
+def fit_tone(frames, curve, sr, freq, use):
     """Exact frequency, level and phase of a tone near freq, or None.
 
     Its level is either constant, or it follows the loudness curve of the music.
+    Only the frames in use count.
     """
     n = np.arange(WINDOW)
-    times = np.arange(len(frames)) * (WINDOW // 8) / sr
+    times = np.arange(len(frames))[use] * (WINDOW // 8) / sr
+    frames = frames[use]
     bin_hz = sr / WINDOW
     # What is heard at freq and at four neighbours, frame by frame.
     around = freq + bin_hz * np.array([0, -7, -5, 5, 7])
@@ -153,7 +186,7 @@ def fit_tone(frames, curve, sr, freq):
     odd = times.astype(int) % 2 == 1
     best = None
     for follow in (False, True):
-        shape = curve[(times * sr).astype(int) + WINDOW // 2] if follow else np.ones(len(z))
+        shape = curve[np.round(times * sr).astype(int) + WINDOW // 2] if follow else np.ones(len(z))
         pull = weight * shape * z
         offset = 0.0
         for reach, step in ((bin_hz, 0.02), (0.03, 0.001)):
@@ -181,20 +214,21 @@ def tone_wave(tone, curve, sr):
     return wave * curve if tone["follow"] else wave
 
 
-def find_tones(x, sr, one_long_note):
+def find_tones(x, sr, one_long_note, playing):
     """Return (tones, audio without them)."""
     curve = loudness_curve(x, sr)
     frames = cut_in_frames(x)
-    audible = np.sqrt(2 * np.mean(x**2)) * 10 ** (MIN_TONE_DB / 20)
-    tones = [t for t in (fit_tone(frames, curve, sr, f) for f in steady_peaks(x, sr, one_long_note))
+    use = without_pauses(playing, 0, WINDOW // 8, len(frames))
+    audible = np.sqrt(2 * np.mean(x[playing] ** 2)) * 10 ** (MIN_TONE_DB / 20)
+    tones = [t for t in (fit_tone(frames, curve, sr, f, use) for f in steady_peaks(x, sr, one_long_note, playing))
              if t and t["level"] > audible]
     # Measure each one again with the others taken away.
-    waves = [tone_wave(t, curve, sr) for t in tones]
+    waves = [tone_wave(t, curve, sr) * playing for t in tones]  # nothing is subtracted in a pause
     rest = x - sum(waves) if waves else x
     for i, tone in enumerate(tones):
-        again = fit_tone(cut_in_frames(rest + waves[i]), curve, sr, tone["freq"])
+        again = fit_tone(cut_in_frames(rest + waves[i]), curve, sr, tone["freq"], use)
         if again:
-            tones[i], new = again, tone_wave(again, curve, sr)
+            tones[i], new = again, tone_wave(again, curve, sr) * playing
             rest = rest + waves[i] - new
             waves[i] = new
     return tones, rest
@@ -213,7 +247,7 @@ def split_moment(row):
     return p, between
 
 
-def collect_evidence(x, sr):
+def collect_evidence(x, sr, playing):
     """Two independent clues, each as (frequency, how much louder than its neighbours in dB).
 
     1. Harmonics against the other harmonics around them. Each note counts once.
@@ -223,6 +257,7 @@ def collect_evidence(x, sr):
     octave = np.log2(np.maximum(freqs, 1))
     first, last = (np.searchsorted(octave, octave + d) for d in (-0.2, 0.2))
     level = spectrogram_db(x)[2:-2]
+    level = level[without_pauses(playing, 2 * HOP - WINDOW // 2, HOP, len(level))]
     loudness = level[:, 10:500].max(axis=1)
 
     harmonic_f, harmonic_v, background = [], [], []
@@ -306,10 +341,10 @@ def fit_resonance(clues, centres, gains, qs):
     return best
 
 
-def find_resonances(x, sr):
+def find_resonances(x, sr, playing):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # empty groups are expected
-        clues = collect_evidence(x, sr)
+        clues = collect_evidence(x, sr, playing)
     found, tried = [], []
     everywhere = np.exp(np.arange(np.log(LOWEST_RESONANCE), np.log(HIGHEST_RESONANCE), 0.006))
     while len(found) < MAX_RESONANCES and len(tried) < 3 * MAX_RESONANCES:
@@ -335,9 +370,12 @@ def clean_up(x, sr):
     """Return (cleaned audio, list of what was found)."""
     if len(x) < MIN_SECONDS * sr or not np.any(x):
         return x, []
-    one_long_note = is_one_long_note(x, sr)
-    tones, x = find_tones(x, sr, one_long_note)
-    resonances = [] if one_long_note else find_resonances(x, sr)
+    playing = find_playing(x, sr)
+    if without_pauses(playing, 0, HOP, 1 + (len(x) - WINDOW) // HOP).sum() * HOP < MIN_SECONDS * sr / 2:
+        return x, []  # too little music between the pauses
+    one_long_note = is_one_long_note(x, sr, playing)
+    tones, x = find_tones(x, sr, one_long_note, playing)
+    resonances = [] if one_long_note else find_resonances(x, sr, playing)
     if resonances:
         x = apply_resonances(x, resonances, sr, invert=True)
     return x, tones + resonances

@@ -64,6 +64,22 @@ void Network::reset()
     blocks = 0;
 }
 
+void Network::save()
+{
+    savedA.data = a.data;
+    savedC.data = c.data;
+    std::copy (slow, slow + bins, savedSlow);
+    savedBlocks = blocks;
+}
+
+void Network::restore()
+{
+    a.data = savedA.data;
+    c.data = savedC.data;
+    std::copy (savedSlow, savedSlow + bins, slow);
+    blocks = savedBlocks;
+}
+
 void Network::volumeChanged (float logRatio)
 {
     if (blocks > 0)

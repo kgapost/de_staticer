@@ -25,6 +25,20 @@ SIMPLE_BINS = 384  # 9 kHz, for the simple network
 SLOW = 0.98  # the slow average remembers about a second
 MODELS = Path(__file__).parent / "models"
 
+# What the networks do with a block. In a pause they must not forget the static, and not get used
+# to the quiet. A short gap is different: static that goes on is easy to hear there. The plugin
+# learns at first, and goes back to what it knew when the gap turns out to be a pause
+# (notice() in plugin/Cleaner.cpp). TRY and HOLD do the same here.
+SKIP = 0  # silence: leave it alone
+HOLD = 1  # in a pause: clean it with what was known before the pause
+TRY = 2  # the first moments of a pause: learn from it, but only until HOLD
+LEARN = 3  # music, and short gaps
+RESTART = 4  # like LEARN, but forget everything before
+SHORTEST_PAUSE = 12  # blocks (0.25 seconds)
+PAUSE_DB = -30.0  # a block this much quieter than the music is a pause (clean.py --pause)
+MUCH_LOUDER = 1e3  # 30 dB: everything before was only the noise before the music
+SILENT = 1e-5  # no sample above -100 dB: nothing is playing
+
 
 def to_spectrum(x):
     """(batch, samples) -> (batch, time, frequency), complex."""
@@ -41,8 +55,44 @@ def to_audio(spectrum, length):
     return x[:, 0, 0, WINDOW - HOP : WINDOW - HOP + length]
 
 
-def slow_average(level):
+def pause_rules(loud, silent):
+    """The rule of every block (LEARN, TRY, HOLD or SKIP), from two lists of true or false."""
+    rules, gap = [], []
+    for i, (music, nothing) in enumerate(zip([*loud, True], [*silent, False])):
+        rules.append(SKIP if nothing else LEARN)
+        if nothing:
+            continue
+        if not music:
+            gap.append(i)
+            continue
+        if len(gap) > SHORTEST_PAUSE:
+            for number, block in enumerate(gap):
+                rules[block] = TRY if number < SHORTEST_PAUSE else HOLD
+        gap = []
+    return rules[:-1]
+
+
+def tries(rule):
+    """(start, end) of all the parts with TRY."""
+    edges = torch.diff((rule == TRY).int(), prepend=rule.new_zeros(1), append=rule.new_zeros(1))
+    return zip(torch.nonzero(edges == 1)[:, 0].tolist(), torch.nonzero(edges == -1)[:, 0].tolist())
+
+
+def slow_average(level, rule=None):
     """Average of the past for every frequency. It starts at the first block."""
+    if rule is not None and (rule != LEARN).any():
+        learn = rule == LEARN
+        known = torch.cat([torch.zeros_like(level[:, :1]), slow_average(level[:, learn])], 1)
+        count = torch.cumsum(learn, 0)  # how many blocks it has learnt from
+        weight = torch.clamp(1 / (count + 1), min=1 - SLOW)[:, None]
+        out = torch.where(learn[:, None], known[:, count], torch.lerp(known[:, count], level, weight))
+        for start, end in tries(rule):
+            for i in range(start + 1, end):
+                weight = max(1 - SLOW, 1 / (int(count[i]) + i - start + 1))
+                out[:, i] = torch.lerp(out[:, i - 1].clone(), level[:, i], weight)
+        return out
+    if level.shape[1] == 0:
+        return level
     if level.is_cuda and level.shape[1] <= 3000:  # the same in one step, much faster there
         t = torch.arange(level.shape[1], device=level.device, dtype=torch.float64)
         weight = torch.clamp(1 / (t + 1), min=1 - SLOW)
@@ -66,25 +116,39 @@ def weaken(before, after, strength):
     return before * torch.polar(ratio**strength, strength * turn)
 
 
-def follow_loudness(x):
-    """The volume of every block when the loudness is only known up to now.
+def block_powers(x):
+    """(power of the newest half of every block, is it silent), for (batch, samples)."""
+    blocks = nn.functional.pad(x, (WINDOW - HOP, WINDOW)).unfold(-1, WINDOW, HOP)
+    return torch.mean(blocks[..., HOP:].double() ** 2, -1), blocks.abs().amax(-1) < SILENT
+
+
+def follow_loudness(x, pause_db=PAUSE_DB):
+    """(volume, rule) of every block when the loudness is only known up to now.
 
     The plugin does the same (updateVolume in plugin/Cleaner.cpp). x is (batch, samples).
     """
-    blocks = nn.functional.pad(x, (WINDOW - HOP, WINDOW)).unfold(-1, WINDOW, HOP)[..., HOP:]
-    volumes = []
-    for powers in torch.mean(blocks.double() ** 2, -1).tolist():
-        power, count, row = 0.0, 0, []
-        for now in powers:
-            if count == 0 or now > 1e-3 * power:  # a pause does not change the volume
+    quiet = 10 ** (pause_db / 10)
+    volumes, rules = [], []
+    for powers, silent in zip(*(v.tolist() for v in block_powers(x))):
+        power, count, volume, loud, again = 0.0, 0, [], [], []
+        for now, nothing in zip(powers, silent):
+            loud.append(count == 0 or now >= quiet * power)
+            if loud[-1] and not nothing:  # a pause does not change the volume
+                # So much louder than everything before? Then that was only the noise before the music.
+                if count > 0 and now > MUCH_LOUDER * max(power, 1e-10):
+                    again.append(len(loud) - 1)
+                    count = 0
                 count += 1
                 power += max(1 / 280, 1 / count) * (now - power)
-            row.append(0.1 / max(power, 1e-10) ** 0.5)
-        volumes.append(row)
-    return torch.tensor(volumes, dtype=torch.float32, device=x.device)
+            volume.append(0.1 / max(power, 1e-10) ** 0.5)
+        volumes.append(volume)
+        rules.append(pause_rules(loud, silent))
+        for i in again:
+            rules[-1][i] = RESTART
+    return torch.tensor(volumes, dtype=torch.float32, device=x.device), torch.tensor(rules, device=x.device)
 
 
-def look(spectrum, volume=None, bins=BINS):
+def look(spectrum, volume=None, bins=BINS, rule=None, times=None):
     """What the networks see. Returns (features, steady spectrum, slow average level).
 
     If the volume changes from block to block, the slow average moves along with it.
@@ -92,10 +156,10 @@ def look(spectrum, volume=None, bins=BINS):
     s = spectrum[..., :bins]
     level = torch.log(s.abs() + 1e-5)
     change = 0 if volume is None else torch.log(volume)[..., None]
-    slow = slow_average(level - change) + change
+    slow = slow_average(level - change, rule) + change
     around = nn.functional.avg_pool1d(slow, 25, 1, 12, count_include_pad=False)
     # Turn every frequency back by its own speed: a constant tone then nearly stands still.
-    t = torch.arange(s.shape[1], device=s.device)[:, None]
+    t = (torch.arange(s.shape[1], device=s.device) if times is None else times)[:, None]
     number = torch.arange(bins, device=s.device)
     turn = torch.exp(-2j * torch.pi * ((t * number * HOP) % WINDOW) / WINDOW)
     steady = s * turn
@@ -114,12 +178,15 @@ class Simple(nn.Module):
         self.out = nn.Conv2d(size, 1, 1)
         nn.init.constant_(self.out.bias, 3.0)  # start by changing almost nothing
 
-    def forward(self, spectrum):
-        features, _, _, _ = look(spectrum, bins=SIMPLE_BINS)
+    def forward(self, spectrum, volume=None, rule=None):
+        """rule is what pause_rules() says. This network has no volume that changes."""
+        features, _, _, _ = look(spectrum, bins=SIMPLE_BINS, rule=rule)
         h = features[:, :3]
         for layer in self.layers:
             h = torch.relu(layer(nn.functional.pad(h, (0, 0, 2, 0))))  # only the past
         volume = torch.sigmoid(self.out(h))[:, 0]
+        if rule is not None:
+            volume = torch.where((rule == SKIP)[:, None], 1.0, volume)
         return torch.cat([spectrum[..., :SIMPLE_BINS] * volume, spectrum[..., SIMPLE_BINS:]], -1)
 
 
@@ -135,8 +202,31 @@ class Elaborate(nn.Module):
         nn.init.zeros_(self.out.weight)
         nn.init.zeros_(self.out.bias)  # start by changing nothing
 
-    def forward(self, spectrum, volume=None):
-        features, steady, slow, turn = look(spectrum, volume)
+    def forward(self, spectrum, volume=None, rule=None, times=None):
+        """rule is SKIP, HOLD, TRY, LEARN or RESTART for every block: (time), or (batch, time).
+
+        times are the numbers of the blocks, if some were left out.
+        """
+        if rule is not None and rule.dim() == 2:
+            if (rule == LEARN).all():
+                return self(spectrum, volume)
+            return torch.cat([self(spectrum[i : i + 1], None if volume is None else volume[i : i + 1], r)
+                              for i, r in enumerate(rule)])
+        if rule is not None and (rule == SKIP).any():
+            use = torch.nonzero(rule != SKIP)[:, 0]
+            out = spectrum.clone()
+            if len(use):
+                out[:, use] = self(spectrum[:, use], None if volume is None else volume[:, use], rule[use], use)
+            return out
+        if rule is not None and (rule == RESTART).any():
+            times = torch.arange(len(rule), device=rule.device) if times is None else times
+            starts = [0, *torch.nonzero(rule == RESTART)[:, 0].tolist(), len(rule)]
+            return torch.cat([self(spectrum[:, a:b], None if volume is None else volume[:, a:b],
+                                   rule[a:b].clamp(max=LEARN), times[a:b])
+                              for a, b in zip(starts[:-1], starts[1:]) if b > a], 1)
+        if rule is not None and (rule == LEARN).all():
+            rule = None
+        features, steady, slow, turn = look(spectrum, volume, rule=rule, times=times)
         batch, channels, time, bins = features.shape
 
         def per_moment(module, h):  # look across frequencies
@@ -144,7 +234,23 @@ class Elaborate(nn.Module):
                 .reshape(batch, time, -1, bins).transpose(1, 2)
 
         def remember(module, h):  # every frequency has its own memory
-            h, _ = module(h.permute(0, 3, 2, 1).reshape(batch * bins, time, -1))
+            h = h.permute(0, 3, 2, 1).reshape(batch * bins, time, -1)
+            if rule is None:
+                h, _ = module(h)
+            else:  # HOLD sees the memory of the last LEARN block, and leaves it as it is
+                learn = rule == LEARN
+                memory = h.new_zeros(len(h), 1 + int(learn.sum()), module.hidden_size)
+                if learn.any():
+                    memory[:, 1:] = module(h[:, learn])[0]
+                last = torch.cumsum(learn, 0)
+                out = memory[:, last]
+                once = rule == HOLD
+                if once.any():
+                    now, old = h[:, once].reshape(-1, 1, h.shape[-1]), out[:, once].reshape(1, -1, module.hidden_size)
+                    out[:, once] = module(now, old)[0].reshape(len(h), -1, module.hidden_size)
+                for start, end in tries(rule):
+                    out[:, start:end] = module(h[:, start:end], memory[:, last[start]][None].contiguous())[0]
+                h = out
             return h.reshape(batch, bins, time, -1).permute(0, 3, 2, 1)
 
         a = per_moment(self.before, features)
@@ -168,13 +274,31 @@ def load(kind):
     return model.eval()
 
 
-def clean_up(x, sr, model):
+def music_power(x, pause_db=PAUSE_DB):
+    """The average power of x (one channel) without its pauses."""
+    powers = block_powers(torch.from_numpy(np.asarray(x, float))[None])[0][0].numpy()
+    return float(np.mean(powers[powers >= 10 ** (pause_db / 10) * np.mean(powers)]))
+
+
+def clean_up(x, sr, model, power=None, pause_db=PAUSE_DB, listen=0):
+    """Clean one channel.
+
+    If x is a part of a file, power is the music_power() of the whole file. The first samples
+    (listen) are only there to learn from, so the pauses in them are left out.
+    """
     if sr != SR:
         raise ValueError(f"The networks were trained at {SR} Hz, not {sr} Hz")
     if len(x) == 0 or not np.any(x):
         return x
-    volume = 0.1 / np.sqrt(np.mean(x**2))  # the same loudness as in training
+    powers, silent = (v[0] for v in block_powers(torch.from_numpy(np.asarray(x, float))[None]))
+    loud = (powers >= 10 ** (pause_db / 10) * (power or music_power(x, pause_db))) & ~silent
+    if not loud.any():  # only a pause: nothing to compare with
+        return x
+    volume = 0.1 / np.sqrt(powers[loud].mean().item())  # the same loudness as in training
+    rule = torch.tensor(pause_rules(loud.tolist(), silent.tolist()))
+    early = HOP * (torch.arange(len(rule)) + 1) <= listen
+    rule[early & (rule != LEARN)] = SKIP
     with torch.inference_mode():
         wave = torch.from_numpy(np.asarray(x * volume, dtype=np.float32))[None]
-        y = to_audio(model(to_spectrum(wave)), len(x))
+        y = to_audio(model(to_spectrum(wave), rule=rule), len(x))
     return y[0].numpy().astype(float) / volume

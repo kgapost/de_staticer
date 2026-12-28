@@ -30,13 +30,13 @@ Averages over 24 test files with a problem. "Harm to clean music" comes from 6 m
 |---|---|---|---|---|---|---|
 | Do nothing | 0 | 0.4 | -19.0 | none | - | - |
 | Deep static EQ, told the exact frequencies | 80 | 6.8 | -12.7 | none | 0.11 s | Yes, no delay |
-| Still peaks (method 1) | 46 | 0.3 | -23.7 | -87.2 | 2.13 s | Partly: the cuts have no delay, but it must listen to the music first |
+| Still peaks (method 1) | 46 | 0.3 | -23.7 | -87.2 | 2.24 s | Partly: the cuts have no delay, but it must listen to the music first |
 | EEMD, remove the still layer | 1 | 1.8 | -12.3 | -39.8 | 57 s | No, 6x too slow |
 | EEMD, wow and flutter on the still layer | -7 | 1.1 | -10.9 | -39.8 | 57 s | No, 6x too slow |
-| Simple neural network | 57 | 1.5 | -18.9 | -25.8 | 0.46 s | Yes, about 43 ms delay |
-| Elaborate neural network | 65 | 1.3 | -23.1 | -43.6 | 1.86 s | Yes, about 43 ms delay |
-| Still peaks, then the elaborate network | 72 | 0.9 | -24.0 | -38.7 | 3.88 s | Partly, like still peaks, plus the delay of the network |
-| Still peaks, then the gentle network | 60 | 0.4 | -24.1 | -57.6 | 3.86 s | Partly, like still peaks, plus the delay of the network |
+| Simple neural network | 57 | 1.5 | -19.0 | -26.4 | 0.46 s | Yes, about 43 ms delay |
+| Elaborate neural network | 65 | 1.4 | -23.1 | -41.3 | 2.01 s | Yes, about 43 ms delay |
+| Still peaks, then the elaborate network | 72 | 0.8 | -23.7 | -36.4 | 4.20 s | Partly, like still peaks, plus the delay of the network |
+| Still peaks, then the gentle network | 60 | 0.4 | -23.9 | -56.1 | 4.23 s | Partly, like still peaks, plus the delay of the network |
 
 Static removed (%) / error (dB) for each kind of problem:
 
@@ -44,13 +44,13 @@ Static removed (%) / error (dB) for each kind of problem:
 |---|---|---|---|---|
 | Do nothing | 0 / -26.5 | 0 / -24.7 | 0 / -9.9 | 0 / -14.9 |
 | Deep static EQ, told the exact frequencies | 89 / -12.0 | 91 / -11.4 | 57 / -17.3 | 82 / -10.2 |
-| Still peaks (method 1) | 61 / -38.7 | 33 / -25.4 | 25 / -12.6 | 63 / -18.1 |
+| Still peaks (method 1) | 61 / -38.7 | 34 / -25.4 | 25 / -12.6 | 63 / -18.1 |
 | EEMD, remove the still layer | 2 / -12.8 | -4 / -15.5 | -0 / -9.6 | 5 / -11.2 |
 | EEMD, wow and flutter on the still layer | -10 / -10.2 | -8 / -14.8 | -0 / -9.6 | -9 / -8.9 |
-| Simple neural network | 73 / -24.3 | 55 / -22.1 | 29 / -12.6 | 70 / -16.4 |
-| Elaborate neural network | 67 / -29.9 | 66 / -27.9 | 57 / -16.0 | 71 / -18.9 |
-| Still peaks, then the elaborate network | 79 / -32.5 | 69 / -26.1 | 59 / -17.6 | 83 / -20.1 |
-| Still peaks, then the gentle network | 73 / -37.9 | 61 / -27.0 | 31 / -12.9 | 74 / -18.5 |
+| Simple neural network | 72 / -24.3 | 57 / -22.5 | 29 / -12.6 | 71 / -16.5 |
+| Elaborate neural network | 65 / -29.9 | 66 / -27.9 | 57 / -15.8 | 71 / -18.9 |
+| Still peaks, then the elaborate network | 77 / -31.2 | 69 / -26.1 | 59 / -17.3 | 83 / -20.1 |
+| Still peaks, then the gentle network | 72 / -37.3 | 62 / -27.1 | 31 / -12.9 | 74 / -18.5 |
 <!-- results:end -->
 
 How to read the table:
@@ -87,11 +87,11 @@ How to read the table:
 
 **Neural networks**
 
-- The elaborate network removes 65% of the static, works on every kind of problem, and has about the same error as method 1. It still changes clean music a little (-44 dB).
+- The elaborate network removes 65% of the static, works on every kind of problem, and has about the same error as method 1. It still changes clean music a little (-41 dB).
 - The simple network removes 57%, but its error is only as good as doing nothing. It is weak at resonances.
 - Method 1 first and then the elaborate network removes the most (72%), with about the same error.
 - What we reward in training matters a lot. The first recipe hardly noticed small changes of loud music. Now every change of the music is punished a little (`--harm 0.05` in `train.py`). On the 30 other pieces, with about equal training time, harm to clean music fell from -22.5 to -37.1 dB, and the static removed from 70 to 64%. Longer training won that back.
-- **The gentle network** protects the music much better. Its training punishes damage to the music, but hardly punishes static that is left over (`damage` in `train.py`). It removes less static (60 instead of 72%), but harm to clean music falls from -38.7 to -57.6 dB, and the error is the lowest of all methods. It is careful with resonances and removes only a third of them.
+- **The gentle network** protects the music much better. Its training punishes damage to the music, but hardly punishes static that is left over (`damage` in `train.py`). It removes less static (60 instead of 72%), but harm to clean music falls from -36.4 to -56.1 dB, and the error is the lowest of all methods. It is careful with resonances and removes only a third of them.
 - The strength of this protection (`--protect`) decides the balance. After 12 minutes of training, on the 30 other pieces, 0.2 removed 73%, 0.6 removed 67% and 2 removed 63%. We chose 0.6. Mixing half of the original back in is much worse: 29% removed, with more damage to the music.
 - Longer and harder training audio (`hard_audio.py`) made the networks more robust, mostly for kinds of static that are not in the test files above. On those test files, `combined` now removes a little less than before (72 instead of 76%), with about the same harm to clean music and a slightly better error. The simple network did not get better, so we kept the old one.
 - The networks remove many tones and resonances at once. With 1, 2, 4 and 8 of them in one file, `combined` removed 76, 78, 81 and 83% (12 files each).
@@ -109,6 +109,24 @@ How to read the table:
 
 - More training audio did not help with bands. A boosted band looks like the normal colour of an amp, so the networks stay careful.
 - Subtle static is a trap: with `combined`, the damage to the music is larger than the static it removes. `gentle` does much better there (about -51 instead of -39 dB error for subtle tones in the middle), but only for tones above 9 kHz does the error end up lower than before cleaning.
+- **Pauses** need their own rule. The networks learn what is "always there" from the last seconds. In a long pause they forgot the static, got used to the quiet, and then even cut the music. Method 1 found almost nothing, because a tone that stops in the pauses is not always there. Now:
+  - Sound 30 dB quieter than the music for more than 0.25 seconds is a pause. It is cleaned, but the networks go back to what they knew before it. The limit can be changed (`--pause`, or "Pause threshold" in the plugin).
+  - In complete silence nothing is changed or learnt.
+  - Method 1 leaves out pauses 50 dB quieter than the music.
+  - Noise before the first note is forgotten when the music starts (plugin).
+- Before and after, on 4 riffs with 2 seconds of music and 4 seconds of pause, again and again. The static stops in the pauses. Static removed (%) in the first half second after a pause / harm to clean music (dB):
+
+  | | No pauses | Silent pauses | Pauses with a little noise |
+  |---|---|---|---|
+  | `combined`, before | 72 / -42 | 7 / -41 | 37 / -21 |
+  | `combined`, now | 72 / -42 | 67 / -39 | 65 / -39 |
+  | Plugin, Normal, before | 61 / -48 | 59 / -45 | 35 / -25 |
+  | Plugin, Normal, now | 61 / -47 | 60 / -44 | 60 / -47 |
+  | Plugin, Gentle, before | 46 / -64 | 45 / -60 | 22 / -28 |
+  | Plugin, Gentle, now | 47 / -63 | 45 / -62 | 44 / -63 |
+
+- With 6 seconds of noise before the music, harm to clean music in the plugin (Normal) fell from -33 to -46 dB.
+- Two simpler rules were worse. Leaving out everything below -20 dB lost a lot also without pauses (64 to 51%), because the ends of the notes are that quiet too. Learning nothing from short gaps either lost the best moments to hear a whine that goes on.
 - Too much punishment does not work. A first version, without the square root, taught the elaborate network to do almost nothing.
 - More clean examples (`--clean-share 0.2`) gave slightly less harm (-39.7 dB), but also removed less static (59%).
 - Both are fast enough for real time, with about 43 ms of delay. That is fine for mixing, but a lot for playing live.
@@ -133,7 +151,7 @@ This part is for the next Claude (or person), who builds the VST3 plugin on a Wi
 
 - The plugin is finished and works on Linux, in a small test program that loads it like a DAW.
 - It has **never** been compiled with Visual Studio, and never been opened in a real DAW. `setup.bat` has never run on Windows either. Finding out is your job.
-- On 28 December 2026 a fresh clone of `main` was built on Linux with the CMake commands below (without `-A x64`), and passed the check in step 4.
+- On 28 December 2026 this version was built on Linux with the build commands below (without `-A x64`), and passed the check in step 4.
 
 **Your goal:** a `De-Staticer.vst3` for 64-bit Windows that passes steps 4 and 5 and works in the user's DAW.
 
@@ -197,10 +215,10 @@ cmd /c "setup.bat < nul"
 | Line in the output | On Linux | Must be |
 |---|---|---|
 | 1. Difference between C++ and Python | -121 dB | below -80 dB |
-| 2. C++, follows the loudness | 62% removed, error -23.2, harm -42.7 | about the same |
-| 3. Minutes 5 to 10 | 59% removed, error -22.0, harm -42.1 | about the same |
+| 2. C++, follows the loudness | 60% removed, error -23.2, harm -43.1 | about the same |
+| 3. Minutes 5 to 10 | 59% removed, error -22.0, harm -41.7 | about the same |
 | 3. Load for one channel | 14% on average | clearly below 50%, because stereo needs twice as much |
-| 4. At 96 kHz: difference from 48 kHz | -76 dB | below -60 dB |
+| 4. At 96 kHz: difference from 48 kHz | -77 dB | below -60 dB |
 | 4. Change above 20 kHz | -121 dB | below -70 dB |
 
 The script stops with an error if a difference in line 1 or 4 is too large. The load depends on the processor and is not checked by the script: look at it yourself. This step tests only the engine, not the plugin around it.
@@ -229,17 +247,17 @@ You probably cannot do this part alone. Ask the user to do it with you:
 - [ ] The plugin is found, its window opens, and it says "Working. Delay: 64 ms" in a project at 48 kHz.
 - [ ] At 96 kHz it works too. At 44.1 kHz it says "Not working: set the project to 48 or 96 kHz", and the sound passes through unchanged. That is intended.
 - [ ] The DAW corrects the delay: a track with the plugin stays in time with the other tracks, also with Bypass on.
-- [ ] Mode, Strength, Mix, Bypass and Listen to removed work without clicks. A change of Mode is heard only after about 2 seconds. That is intended.
+- [ ] Mode, Strength, Mix, Pause threshold, Bypass and Listen to removed work without clicks. A change of Mode is heard only after about 2 seconds. That is intended.
 - [ ] After saving and opening the project, all settings are back, except Listen to removed. It is always off, so nobody renders with it by accident.
 - [ ] It works on a mono and on a stereo track.
 
-**Measure it in the DAW.** Put these three files from `test_audio\` in a 48 kHz project, with the plugin at Strength 100% and Mix 100%. Render each file on its own from its start, as a 32-bit float WAV at 48 kHz, with the same file name, into an empty folder. Then run `.venv\Scripts\python measure.py that_folder`. Expected:
+**Measure it in the DAW.** Put these three files from `test_audio\` in a 48 kHz project, with the plugin at Strength 100%, Mix 100% and Pause threshold -30 dB. Render each file on its own from its start, as a 32-bit float WAV at 48 kHz, with the same file name, into an empty folder. Then run `.venv\Scripts\python measure.py that_folder`. Expected:
 
 | File | Normal: removed / error | Gentle: removed / error |
 |---|---|---|
-| `riff1_steady.wav` | 67% / -38.9 dB | 62% / -40.1 dB |
+| `riff1_steady.wav` | 56% / -39.1 dB | 45% / -40.0 dB |
 | `lead1_mixed.wav` | 67% / -23.1 dB | 61% / -21.3 dB |
-| `chords2_clean.wav` | - / -39.6 dB | - / -59.3 dB |
+| `chords2_clean.wav` | - / -44.3 dB | - / -58.1 dB |
 
 Small differences are fine. The script also says that 27 files are missing, which is fine here.
 
@@ -262,14 +280,14 @@ Small differences are fine. The script also says that 27 files are missing, whic
 |---|---|
 | `Network.h/.cpp` | The network itself. Plain C++, no JUCE. |
 | `Four.h` | Calculates four numbers at once, for Intel/AMD (SSE2) and ARM (NEON). |
-| `Cleaner.h/.cpp` | Cleans one channel at 48 kHz: blocks, loudness, Strength. Spreads the work evenly over time. |
+| `Cleaner.h/.cpp` | Cleans one channel at 48 kHz: blocks, loudness, pauses, Strength. Spreads the work evenly over time. |
 | `Cleaner96.h/.cpp` | The same for 96 kHz, with a 48 kHz copy. |
 | `Plugin.cpp` | The JUCE part: settings, window, Mode, Mix, Bypass, delay. |
 | `network.bin`, `gentle.bin` | The two trained networks, built into the plugin. |
 | `export_weights.py` | Writes these two files. Only needed after a new training. |
 | `try_engine.cpp`, `check_engine.py` | The check of step 4. |
 
-**Do not change** the plugin codes in `CMakeLists.txt` (`Dstc`, `Dst1`), the names of the settings (`bypass`, `listen`, `mode`, `strength`, `mix`), or the order in `getStateInformation`. Saved DAW projects need them. A new setting goes at the end.
+**Do not change** the plugin codes in `CMakeLists.txt` (`Dstc`, `Dst1`), the names of the settings (`bypass`, `listen`, `mode`, `strength`, `mix`, `pause`), or the order in `getStateInformation`. Saved DAW projects need them. A new setting goes at the end.
 
 ### When you are done
 
@@ -353,7 +371,8 @@ python -m unittest
 4. Train with more music (`SETS` in `train.py`) or a bigger network. Longer training alone will not help much more.
 5. Improve bands with a bigger network. More training audio alone did not help.
 6. Let a network only *find* the static and let method 1 remove it. Running one after the other already helps.
-7. Build the plugin for Windows and try it in a DAW: see the [handout](#handout-build-the-plugin-on-windows). After that, build it for Mac.
+7. Train the live networks again. `train.py live` and `gentle_live` already use the new pause rules, but the saved networks have never been trained with them. The other networks do not use the rules in training yet.
+8. Build the plugin for Windows and try it in a DAW: see the [handout](#handout-build-the-plugin-on-windows). After that, build it for Mac.
 
 ## The methods
 
@@ -371,7 +390,7 @@ All networks have about 25,700 numbers to learn, which is very small.
 
 ## The plugin
 
-`plugin/` has a VST3 plugin that applies a live network, in mono or stereo. **Mode** chooses between two: Normal removes the most, Gentle protects the music. There are also two knobs and a bypass. **Strength** makes every correction weaker, in dB. **Mix** adds the original sound (100% = only the cleaned sound). Strength is usually the better choice, because a mix brings the static back faster. With **Listen to removed** you hear only what the plugin takes away. To build it you need CMake and a C++ compiler (JUCE 9.0.7 is downloaded by itself). For Windows, follow the [handout](#handout-build-the-plugin-on-windows). On Linux:
+`plugin/` has a VST3 plugin that applies a live network, in mono or stereo. **Mode** chooses between two: Normal removes the most, Gentle protects the music. There are also two knobs, a slider and a bypass. **Strength** makes every correction weaker, in dB. **Mix** adds the original sound (100% = only the cleaned sound). Strength is usually the better choice, because a mix brings the static back faster. **Pause threshold** decides what counts as a pause: sound this much quieter than the music (-30 dB at first) is cleaned, but the plugin does not learn from it. Move it up if the noise in your pauses is louder than that, and down if very quiet playing is taken for a pause. With **Listen to removed** you hear only what the plugin takes away. To build it you need CMake and a C++ compiler (JUCE 9.0.7 is downloaded by itself). For Windows, follow the [handout](#handout-build-the-plugin-on-windows). On Linux:
 
 ```
 cmake -S plugin -B plugin/build
@@ -390,21 +409,21 @@ A live plugin cannot know the loudness of the whole file, so it follows the loud
 | | Static removed (%) | Error (dB) | Harm to clean music (dB) |
 |---|---|---|---|
 | Do nothing | 0 | -18.7 | none |
-| Normal | 65 | -23.3 | -41.2 |
-| Gentle | 46 | -20.7 | -59.8 |
-| Normal, 2 minutes, other music every 10 seconds | 61 | -22.2 | -38.7 |
-| Gentle, 2 minutes, other music every 10 seconds | 42 | -19.9 | -56.9 |
+| Normal | 64 | -23.4 | -42.9 |
+| Gentle | 46 | -20.7 | -58.5 |
+| Normal, 2 minutes, other music every 10 seconds | 60 | -22.1 | -39.5 |
+| Gentle, 2 minutes, other music every 10 seconds | 42 | -19.9 | -57.6 |
 
 Static removed (%) in plugin mode for each kind, on 24 new files each:
 
 | Kind of static | Normal | Normal, subtle static | Gentle | Gentle, subtle static |
 |---|---|---|---|---|
-| Tones, 25 to 150 Hz | 55 | 43 | 38 | 36 |
-| Tones, 150 Hz to 9 kHz | 62 | 63 | 56 | 57 |
-| Tones, 9 to 20 kHz | 89 | 93 | 83 | 93 |
-| Narrow bands | 56 | 19 | 30 | 9 |
-| Wide bands | 33 | 17 | 9 | 6 |
-| Noise | 59 | 45 | 54 | 36 |
+| Tones, 25 to 150 Hz | 50 | 40 | 37 | 35 |
+| Tones, 150 Hz to 9 kHz | 62 | 63 | 57 | 54 |
+| Tones, 9 to 20 kHz | 91 | 97 | 84 | 95 |
+| Narrow bands | 52 | 17 | 29 | 8 |
+| Wide bands | 31 | 15 | 8 | 5 |
+| Noise | 58 | 41 | 55 | 32 |
 
 To train it again:
 
@@ -459,6 +478,7 @@ It was only built and tested on Linux, in a small test program, not in a DAW. JU
 - `-m live` uses the network of the plugin. After the last training it is just as good as `combined`, also in files in which the sound changes.
 - `--strength 50` applies half of every correction, in dB: a frequency that would go down by 30 dB goes down by 15 dB. On 15 validation pieces this removed 45% of the static, and a mix of 50% only 29%.
 - `--mix 80` gives 80% cleaned sound and 20% original (the default is 100). Both line up exactly, so there is no echo. The original brings its static along: with 20% of it, the static drops by at most 14 dB, with 50% by at most 6 dB. To protect the music, `-m gentle` works much better than a mix.
+- `--pause -40` changes what counts as a pause (from -60 to -10, the default is -30): sound this much quieter than the music is cleaned, but the networks do not learn from it. Use a higher number, such as -20, if the noise in the pauses is loud.
 - `--listen-removed` also writes `my_song_removed.wav`: the original minus the result. If you hear music in it, the correction is too strong.
 - WAV files with any sample rate work, and stereo stays stereo. The result is a 32-bit float WAV file.
 - Long files are cleaned in pieces of 5 seconds, because the network gets weaker in long audio.

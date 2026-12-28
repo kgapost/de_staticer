@@ -2,7 +2,8 @@
 
     python plugin/check_engine.py path/to/try_engine
 
-1. Both must give the same sound, with a fixed volume and when following the loudness.
+1. Both must give the same sound, with a fixed volume and when following the loudness,
+   also when there is noise before the music, and silent or noisy pauses in it.
 2. The plugin cannot know the loudness of the whole file. How much quality does that cost?
 3. Ten minutes without a break: does it still work as well at the end?
 4. At 96 kHz it must do the same as at 48 kHz, and leave everything above 20 kHz alone.
@@ -29,26 +30,32 @@ AUDIO = HERE.parent / "test_audio"
 SR = neural.SR
 
 
-def engine(x, buffer_size=64, volume=None, rate=SR, strength=1):
+def engine(x, buffer_size=64, volume=None, rate=SR, strength=1, pause=neural.PAUSE_DB):
     """Return (cleaned audio, (average, 99.9 %, highest) load of one core in %)."""
     with tempfile.TemporaryDirectory() as folder:
         source, target = Path(folder) / "in.f32", Path(folder) / "out.f32"
         np.asarray(x, "<f4").tofile(source)
         command = [sys.argv[1], HERE / "network.bin", source, target, str(buffer_size)]
-        done = subprocess.run(command + [repr(float(volume or 0)), str(rate), str(strength)],
+        done = subprocess.run(command + [repr(float(volume or 0)), str(rate), str(strength), str(pause)],
                               check=True, capture_output=True, text=True)
         return np.fromfile(target, "<f4").astype(float), tuple(map(float, done.stdout.split()))
 
 
-def python_live(x, model, strength=1):
+def python_live(x, model, strength=1, pause=neural.PAUSE_DB):
     """The Python network, following the loudness like the plugin."""
     with torch.inference_mode():
         wave = torch.from_numpy(np.asarray(x, np.float32))[None]
-        volume = neural.follow_loudness(wave)
+        volume, rule = neural.follow_loudness(wave, pause)
         before = neural.to_spectrum(wave) * volume[..., None]
-        after = model(before, volume)
+        after = model(before, volume, rule)
         y = (after if strength == 1 else neural.weaken(before, after, strength)) / volume[..., None]
         return neural.to_audio(y, len(x))[0].numpy().astype(float)
+
+
+def with_pauses(x):
+    """Noise before the music, then a silent and a noisy pause."""
+    noise = np.random.default_rng(0).standard_normal(3 * SR) * 1e-3 * np.sqrt(np.mean(x**2))
+    return np.concatenate([noise, x[: 3 * SR], np.zeros(2 * SR), x[3 * SR : 5 * SR], noise, x[5 * SR : 8 * SR]])
 
 
 def main():
@@ -59,12 +66,13 @@ def main():
     model = neural.load("live")
 
     worst = -np.inf
-    for name, size in (("riff1_mixed", 1), ("lead1_mixed", 64), ("chords2_clean", 777), ("riff2_steady", 4096)):
-        x = sound[name]
-        for python, volume, strength in ((neural.clean_up(x, SR, model), 0.1 / np.sqrt(np.mean(x**2)), 1),
-                                         (python_live(x, model), None, 1),
-                                         (python_live(x, model, 0.5), None, 0.5)):
-            cpp, _ = engine(x, size, volume, strength=strength)
+    tests = [("riff1_mixed", 1), ("lead1_mixed", 64), ("chords2_clean", 777), ("riff2_steady", 4096)]
+    for x, size in [(sound[name], size) for name, size in tests] + [(with_pauses(sound["chords1_mixed"]), 64)]:
+        for python, volume, strength, pause in (
+                (neural.clean_up(x, SR, model), 0.1 / np.sqrt(neural.music_power(x)), 1, neural.PAUSE_DB),
+                (python_live(x, model), None, 1, neural.PAUSE_DB),
+                (python_live(x, model, 0.5, -15), None, 0.5, -15)):
+            cpp, _ = engine(x, size, volume, strength=strength, pause=pause)
             worst = max(worst, 10 * np.log10(np.sum((cpp - python) ** 2) / np.sum(python**2)))
     print(f"1. Largest difference between C++ and Python: {worst:.0f} dB")
 

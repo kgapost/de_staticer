@@ -26,6 +26,9 @@ public:
         addParameter (strength = new juce::AudioParameterFloat ({ "strength", 1 }, "Strength",
             juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 100.0f,
             juce::AudioParameterFloatAttributes().withLabel ("%")));
+        addParameter (pause = new juce::AudioParameterFloat ({ "pause", 1 }, "Pause threshold",
+            juce::NormalisableRange<float> (-60.0f, -10.0f, 1.0f), -30.0f,
+            juce::AudioParameterFloatAttributes().withLabel ("dB")));
         addParameter (mix = new juce::AudioParameterFloat ({ "mix", 1 }, "Mix",
             juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 100.0f,
             juce::AudioParameterFloatAttributes().withLabel ("%")));
@@ -84,6 +87,7 @@ public:
         out.writeFloat (mix->get());
         out.writeFloat (strength->get());
         out.writeByte ((char) mode->getIndex());
+        out.writeFloat (pause->get());
     }
     void setStateInformation (const void* data, int size) override
     {
@@ -93,6 +97,7 @@ public:
         *mix = size >= 5 ? in.readFloat() : 100.0f;  // older versions had no mix
         *strength = size >= 9 ? in.readFloat() : 100.0f;
         *mode = size >= 10 && in.readByte() == 1 ? 1 : 0;
+        *pause = size >= 14 ? in.readFloat() : -30.0f;
     }
 
     const juce::String getName() const override { return "De-Staticer"; }
@@ -112,6 +117,7 @@ public:
     juce::AudioParameterChoice* mode = nullptr;
     juce::AudioParameterFloat* strength = nullptr;
     juce::AudioParameterFloat* mix = nullptr;
+    juce::AudioParameterFloat* pause = nullptr;
     std::atomic<bool> works { true };
 
 private:
@@ -119,7 +125,7 @@ private:
 
     struct Settings
     {
-        float wet, strength;
+        float wet, strength, pause;
         bool listening;
         int network;
     };
@@ -127,7 +133,7 @@ private:
     void process (juce::AudioBuffer<float>& audio, bool bypassed)
     {
         const juce::ScopedNoDenormals noDenormals;
-        const Settings settings { bypassed ? 0.0f : mix->get() / 100.0f, strength->get() / 100.0f,
+        const Settings settings { bypassed ? 0.0f : mix->get() / 100.0f, strength->get() / 100.0f, pause->get(),
                                   listen->get() && ! bypassed, mode->getIndex() };
         for (int c = 0; c < juce::jmin (audio.getNumChannels(), (int) channels.size()); ++c)
             channels[(size_t) c]->process (audio.getWritePointer (c), audio.getNumSamples(), settings);
@@ -168,7 +174,10 @@ private:
                 engines[1 - active].reset();
             }
             for (auto& e : engines)
+            {
                 e.setStrength (s.strength);
+                e.setPause (s.pause);
+            }
             while (count > 0)
             {
                 const int n = juce::jmin (count, (int) clean.size());
@@ -228,7 +237,7 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
     explicit Editor (Plugin& p) : AudioProcessorEditor (p), plugin (p), bypassLink (*p.bypass, button), listenLink (*p.listen, listenButton), strengthLink (*p.strength, strengthKnob), mixLink (*p.mix, mixKnob),
-          modeLink (*p.mode, modeBox)
+          pauseLink (*p.pause, pauseSlider), modeLink (*p.mode, modeBox)
     {
         addAndMakeVisible (button);
         addAndMakeVisible (listenButton);
@@ -245,9 +254,15 @@ public:
             addAndMakeVisible (title);
             title->setJustificationType (juce::Justification::centred);
         }
+        addAndMakeVisible (pauseTitle);
+        addAndMakeVisible (pauseSlider);
+        pauseSlider.setTextValueSuffix (" dB");
+        pauseSlider.setDoubleClickReturnValue (true, -30.0);
+        pauseSlider.setTooltip ("Sound this much quieter than the music is a pause. "
+                                "It is cleaned, but the plugin does not learn from it.");
         addAndMakeVisible (message);
         message.setJustificationType (juce::Justification::centred);
-        setSize (320, 280);
+        setSize (320, 320);
         timerCallback();
         startTimerHz (4);
     }
@@ -265,6 +280,9 @@ public:
         modeTitle.setBounds (row.removeFromLeft (60));
         modeBox.setBounds (row);
         message.setBounds (area.removeFromBottom (32));
+        auto bottom = area.removeFromBottom (36).withTrimmedTop (8);
+        pauseTitle.setBounds (bottom.removeFromLeft (110));
+        pauseSlider.setBounds (bottom);
         auto left = area.removeFromLeft (area.getWidth() / 2);
         strengthTitle.setBounds (left.removeFromTop (24));
         strengthKnob.setBounds (left);
@@ -287,10 +305,13 @@ private:
     juce::ToggleButton button { "Bypass" }, listenButton { "Listen to removed" };
     juce::Slider strengthKnob { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow };
     juce::Slider mixKnob { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow };
+    juce::Slider pauseSlider { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
+    juce::TooltipWindow tooltips { this };
+    juce::Label pauseTitle { {}, "Pause threshold" };
     juce::Label strengthTitle { {}, "Strength" }, mixTitle { {}, "Mix" }, modeTitle { {}, "Mode" }, message;
     ModeBox modeBox;
     juce::ButtonParameterAttachment bypassLink, listenLink;
-    juce::SliderParameterAttachment strengthLink, mixLink;
+    juce::SliderParameterAttachment strengthLink, mixLink, pauseLink;
     juce::ComboBoxParameterAttachment modeLink;
 };
 

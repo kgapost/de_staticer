@@ -1,4 +1,4 @@
-// try_engine weights.bin in.f32 out.f32 buffer_size [fixed_volume, 0 = none] [rate] [strength]
+// try_engine weights.bin in.f32 out.f32 buffer_size [fixed_volume, 0 = none] [rate] [strength] [pause_db]
 // Cleans raw 32-bit float audio as a DAW would, and prints how long it took.
 #include "Cleaner96.h"
 #include <algorithm>
@@ -44,18 +44,21 @@ static int run (Engine& cleaner, std::vector<float> x, char** argv, double rate)
 
 int main (int argc, char** argv)
 {
-    if (argc < 5) { std::puts ("try_engine weights.bin in.f32 out.f32 buffer_size [fixed_volume, 0 = none] [rate] [strength]"); return 1; }
+    if (argc < 5) { std::puts ("try_engine weights.bin in.f32 out.f32 buffer_size [fixed_volume, 0 = none] [rate] [strength] [pause_db]"); return 1; }
     const auto weights = load (argv[1]);
     if (weights.size() != Network::numWeights) { std::puts ("wrong weights file"); return 1; }
     const float strength = argc > 7 ? (float) std::atof (argv[7]) : 1.0f;
+    const float pause = argc > 8 ? (float) std::atof (argv[8]) : -30.0f;
     if (argc > 6 && std::atoi (argv[6]) == 96000)
     {
         Cleaner96 cleaner (weights.data());
         cleaner.setStrength (strength);
+        cleaner.setPause (pause);
         return run (cleaner, load (argv[2]), argv, 96000.0);
     }
     Cleaner cleaner (weights.data());
     cleaner.setStrength (strength);
+    cleaner.setPause (pause);
     if (argc > 5) cleaner.setFixedVolume ((float) std::atof (argv[5]));
     return run (cleaner, load (argv[2]), argv, 48000.0);
 }

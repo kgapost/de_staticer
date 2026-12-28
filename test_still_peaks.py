@@ -66,6 +66,16 @@ class TestStillPeaks(unittest.TestCase):
         self.assertGreater(after["removed"], 75)
         self.assertLess(after["error"], before["error"] - 10)
 
+    def test_static_that_stops_in_the_pauses(self):
+        clean, x, items = case("riff", "steady")
+        playing = np.arange(len(x)) // (2 * SR) % 2 == 0  # 2 s of music, 2 s of nothing
+        output, found = clean_up(x * playing, SR)
+        self.assert_tones_are_real(found, items)
+        np.testing.assert_allclose(output[~playing], 0, atol=1e-12)
+        before, after = (score(clean * playing, x * playing, v, SR) for v in (x * playing, output))
+        self.assertGreater(after["removed"], 60)
+        self.assertLess(after["error"], before["error"] - 5)
+
     def test_silence_and_short_audio_do_not_crash(self):
         noise = np.random.default_rng(0).standard_normal(SR)
         for x in (np.zeros(5 * SR), np.zeros(0), noise[:100], noise):

@@ -12,6 +12,10 @@ public:
     explicit Network (const float* weights);   // numWeights numbers, from export_weights.py
     void reset();
 
+    // Keeps a copy of all it remembers, and goes back to it. Only between two blocks.
+    void save();
+    void restore();
+
     // The audio is made louder or quieter from now on: move the slow average along.
     void volumeChanged (float logRatio);
 
@@ -44,7 +48,8 @@ private:
     Conv before0, before2, between, out;
     Gru memory1, memory2;
     Rows features { 5 }, first { size }, a { size + memory }, c { size + memory }, result { 4 };
-    float steadyRe[bins] {}, steadyIm[bins] {}, slow[bins] {}, usual[bins] {};
-    int blocks = 0;
+    Rows savedA { size + memory }, savedC { size + memory };
+    float steadyRe[bins] {}, steadyIm[bins] {}, slow[bins] {}, savedSlow[bins] {}, usual[bins] {};
+    int blocks = 0, savedBlocks = 0;
     bool odd = false;
 };

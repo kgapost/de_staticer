@@ -6,7 +6,8 @@ namespace
 {
 constexpr double pi = 3.14159265358979323846;
 constexpr double silence = 1e-10;         // -100 dB: nothing is playing
-constexpr double quietPart = 1e-3;        // a pause (-30 dB) does not change the volume
+constexpr double muchLouder = 1e3;        // 30 dB: everything before was only the noise before the music
+constexpr int shortestPause = 12;         // blocks: 0.25 seconds
 constexpr double loudnessBlocks = 280.0;  // the loudness is measured over about 6 seconds
 constexpr float trainedLoudness = 0.1f;
 constexpr int networkTime = Cleaner::hop * 7 / 8;  // the rest is for the way back to audio
@@ -31,12 +32,19 @@ void Cleaner::reset()
     for (auto* v : { &input, &mix, &ready })
         std::fill (v->begin(), v->end(), 0.0f);
     std::fill (spectrum.begin(), spectrum.end(), std::complex<float>());
-    position = costDone = powerBlocks = 0;
+    position = costDone = powerBlocks = quietBlocks = 0;
     nextStep = Network::numSteps;
     odd = false;
     silent = finished = true;
     volume = 0.0f;
     power = 0.0;
+}
+
+void Cleaner::setPause (float db)
+{
+    if (db != pauseDb)
+        quietPart = std::pow (10.0, db / 10.0);
+    pauseDb = db;
 }
 
 void Cleaner::process (float* samples, int count)
@@ -75,19 +83,42 @@ void Cleaner::workUntil (int now)
         finishBlock();
 }
 
+// The network must not learn from a pause, or it would forget the static and get used to the quiet.
+// A short gap is different: static that goes on is easy to hear there. So it learns at first, and
+// goes back to what it knew before when the gap turns out to be a pause.
+void Cleaner::notice (bool music)
+{
+    if (music ? quietBlocks > shortestPause : quietBlocks >= shortestPause)
+        network.restore();
+    else if (! music && quietBlocks == 0)
+        network.save();
+    quietBlocks = music ? 0 : std::min (quietBlocks + 1, shortestPause + 1);
+}
+
+// Follows the loudness of the music, but not into the pauses.
 void Cleaner::updateVolume()
 {
-    if (fixedVolume > 0.0f)
-    {
-        volume = fixedVolume;
-        return;
-    }
     double now = 0.0;
     for (int i = hop; i < window; ++i)
         now += (double) input[(size_t) i] * input[(size_t) i];
     now /= hop;
-    if (powerBlocks == 0 || now > quietPart * power)
+    if (fixedVolume > 0.0f)
     {
+        volume = fixedVolume;
+        const double loudness = trainedLoudness / fixedVolume;
+        notice (now >= quietPart * loudness * loudness);
+        return;
+    }
+    const bool music = powerBlocks == 0 || now >= quietPart * power;
+    notice (music);
+    if (music)
+    {
+        if (powerBlocks > 0 && now > muchLouder * std::max (power, silence))
+        {
+            // So much louder than everything before? Then that was only the noise before the music.
+            network.reset();
+            powerBlocks = 0;
+        }
         powerBlocks = std::min (powerBlocks + 1, 1000000);
         power += std::max (1.0 / loudnessBlocks, 1.0 / powerBlocks) * (now - power);
     }

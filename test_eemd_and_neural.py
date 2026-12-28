@@ -78,6 +78,50 @@ class TestNeural(unittest.TestCase):
         with self.assertRaises(ValueError):
             neural.clean_up(np.ones(100), 44100, model)
 
+    def test_pauses_are_not_learnt(self):
+        """After a pause the networks must go on as if there had been none."""
+        rng = torch.Generator().manual_seed(0)
+        before, after = 0.1 * torch.randn(2, 1, 40, 1025, dtype=torch.complex64, generator=rng)
+        noise = 1e-4 * torch.randn(1, 30, 1025, dtype=torch.complex64, generator=rng)
+        for kind in neural.KINDS:
+            model = neural.load(kind)
+            with torch.inference_mode():
+                if kind == "simple":  # it also sees the last few blocks, so only the average is checked
+                    level, learn = torch.randn(1, 100, 9), torch.ones(100, dtype=torch.bool)
+                    learn[40:70] = False
+                    got = neural.slow_average(level, torch.tensor(neural.pause_rules(learn, [False] * 100)))
+                    torch.testing.assert_close(got[:, learn], neural.slow_average(level[:, learn]))
+                    continue
+                together = model(torch.cat([before, after], 1))
+                music = np.r_[np.ones(40, bool), np.zeros(30, bool), np.ones(40, bool)]
+                for rule, silent in ((neural.HOLD, music & False), (neural.SKIP, ~music)):
+                    rules = torch.tensor(neural.pause_rules(music, silent))
+                    self.assertEqual(rules[60], rule)
+                    y = model(torch.cat([before, noise, after], 1), None, rules)
+                    torch.testing.assert_close(torch.cat([y[:, :40], y[:, 70:]], 1), together, atol=1e-5, rtol=1e-4)
+                    self.assertEqual(torch.equal(y[:, 40:70], noise), rule == neural.SKIP)
+                rules = torch.tensor([neural.LEARN] * 40 + [neural.RESTART] + [neural.LEARN] * 39)
+                y = model(torch.cat([before, after], 1), None, rules)
+                torch.testing.assert_close(y[:, 40:], model(after), atol=1e-5, rtol=1e-4)
+
+                # At first it learns, as if the pause were music. Then it goes back.
+                y = model(torch.cat([before, noise], 1), None, torch.tensor(neural.pause_rules(music, music & False))[:70])
+                learnt = model(torch.cat([before, noise], 1))
+                torch.testing.assert_close(y[:, :52], learnt[:, :52], atol=1e-5, rtol=1e-4)
+                self.assertGreater((y[:, 60:] - learnt[:, 60:]).abs().max(), 1e-5)
+
+    def test_what_counts_as_a_pause(self):
+        self.assertEqual(neural.pause_rules([True] + [False] * 12 + [True], [False] * 14), [neural.LEARN] * 14)
+        noise = torch.randn(1, 10 * neural.HOP, generator=torch.Generator().manual_seed(0)).repeat(1, 2)
+        parts = [1e-3 * noise, 0.1 * noise, 1e-3 * noise, 0 * noise, 0.1 * noise]
+        volume, rule = neural.follow_loudness(torch.cat(parts, 1))
+        middle = rule[0, 15::20][:5].tolist()
+        self.assertEqual(middle, [neural.LEARN, neural.LEARN, neural.HOLD, neural.SKIP, neural.LEARN])
+        self.assertEqual((rule == neural.RESTART).sum(), 1)
+        self.assertAlmostEqual(float(volume[0, 50]), 1, delta=0.1)
+        _, rule = neural.follow_loudness(torch.cat(parts, 1), -60)
+        self.assertEqual(rule[0, 55], neural.LEARN)
+
     def test_strength_scales_the_change_in_db(self):
         x = torch.randn(1, 20, 50, dtype=torch.complex64, generator=torch.Generator().manual_seed(0))
         y = 0.01 * x  # 40 dB quieter

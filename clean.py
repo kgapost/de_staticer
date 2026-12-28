@@ -6,6 +6,7 @@
     python clean.py song.wav -m gentle          choose another method
     python clean.py song.wav --strength 50      a weaker correction
     python clean.py song.wav --mix 80           80% cleaned sound and 20% original
+    python clean.py song.wav --pause -40        only much quieter moments count as a pause
     python clean.py song.wav --listen-removed   also writes cleaned/song_removed.wav
 
 Methods:
@@ -36,9 +37,10 @@ METHODS = ("combined", "live", "gentle", "elaborate", "still_peaks", "simple")
 # The networks were trained on short clips and get weaker in long ones. So long audio is
 # cut into pieces. Each piece starts earlier, so the network can listen before it counts.
 PIECE = 5 * SR
-LISTEN = 5 * SR
+LISTEN = 5 * SR  # without the pauses
+LONGEST = 30 * SR  # with the pauses
 FADE = SR // 10
-QUIETEST = 0.03  # a piece this much quieter than the whole file is not made louder
+PAUSE_DB = -30.0  # sound this much quieter than the music is a pause
 
 
 def resample(x, old, new):
@@ -55,21 +57,27 @@ def resample(x, old, new):
     return np.fft.irfft(out, size) * new / old
 
 
-def run_network(x, model):
+def run_network(x, model, pause_db=PAUSE_DB):
     """Clean one channel at 48 kHz, piece by piece."""
     import neural
 
-    whole = np.sqrt(np.mean(x**2)) if len(x) else 0.0
+    if not np.any(x):
+        return x
+    power = neural.music_power(x, pause_db)
+    # How much music there is before every moment, in steps of 10 ms.
+    step = SR // 100
+    steps = np.pad(x, (0, -len(x) % step)).reshape(-1, step)
+    music = np.concatenate([[0], np.cumsum(np.mean(steps**2, axis=1) >= 10 ** (pause_db / 10) * power)]) * step
     out = np.zeros(len(x))
     start = 0
     while start < len(x):
         end = min(start + PIECE, len(x))
         if len(x) - end < PIECE // 2:  # no very short piece at the end
             end = len(x)
-        first = max(0, start - LISTEN)
+        first = np.searchsorted(music, music[start // step] - LISTEN, "right") - 1  # after a pause, not before
+        first = max(0, first * step, start - LONGEST)
         part = x[first : min(end + FADE, len(x))]
-        if np.sqrt(np.mean(part**2)) > QUIETEST * whole:
-            part = neural.clean_up(part, SR, model)
+        part = neural.clean_up(part, SR, model, power, pause_db, start - first)
         part = part[start - first :].copy()
         fade = min(FADE, len(part))
         if start > 0:  # from the piece before to this one
@@ -96,7 +104,7 @@ def soften(x, y, strength):
     return to_audio(weaken(before, after, strength), len(x))[0].numpy()
 
 
-def clean_channel(x, sr, method, model=None, strength=1):
+def clean_channel(x, sr, method, model=None, strength=1, pause_db=PAUSE_DB):
     """Clean one channel of any sample rate."""
     before = resample(x, sr, SR)
     y = before
@@ -104,7 +112,7 @@ def clean_channel(x, sr, method, model=None, strength=1):
         from still_peaks import clean_up
         y = clean_up(y, SR)[0]
     if model is not None:
-        y = run_network(y, model)
+        y = run_network(y, model, pause_db)
     y = soften(before, y, strength)
     if sr == SR:
         return y
@@ -144,11 +152,17 @@ def main():
                         help="how much of every correction is applied, in dB (default: 100)")
     parser.add_argument("--mix", type=float, default=100, metavar="PERCENT",
                         help="share of the cleaned sound, the rest is the original (default: 100)")
+    parser.add_argument("--pause", type=float, default=PAUSE_DB, metavar="DB",
+                        help="sound this much quieter than the music is a pause: it is cleaned, "
+                             "but the network does not learn from it (-60 to -10, default: -30)")
     parser.add_argument("--listen-removed", action="store_true",
                         help="also write what was removed (the original minus the result)")
     args = parser.parse_args()
     if not (0 <= args.mix <= 100 and 0 <= args.strength <= 100):
         parser.error("--mix and --strength must be between 0 and 100")
+
+    if not -60 <= args.pause <= -10:
+        parser.error("--pause must be between -60 and -10")
 
     files = find_files(args.inputs)
     names = [f.name.lower() for f in files]
@@ -169,7 +183,8 @@ def main():
             x, sr = read_channels(path)
             if not np.all(np.isfinite(x)):
                 raise ValueError(f"{path}: contains invalid samples")
-            y = np.stack([clean_channel(c, sr, args.method, model, args.strength / 100) for c in x.T], axis=1)
+            y = np.stack([clean_channel(c, sr, args.method, model, args.strength / 100, args.pause)
+                          for c in x.T], axis=1)
             y = x + args.mix / 100 * (y - x)
             write_wav(args.output / path.name, y, sr)
             if args.listen_removed:

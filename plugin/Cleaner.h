@@ -19,6 +19,9 @@ public:
     // How much of every correction is applied, in dB: 0 = nothing, 1 = all of it.
     void setStrength (float s) { strength = s; }
 
+    // Sound this much quieter than the music is a pause: it is cleaned, but not learnt from.
+    void setPause (float db);
+
     // For tests: use this volume all the time instead of following the loudness.
     void setFixedVolume (float v) { fixedVolume = v; }
 
@@ -27,6 +30,7 @@ private:
     void finishBlock();
     void workUntil (int position);
     void updateVolume();
+    void notice (bool music);
     void transform (bool inverse);
 
     Network network;
@@ -35,7 +39,7 @@ private:
     float re[Network::bins] {}, im[Network::bins] {};
     int position = 0, nextStep = 0, costDone = 0, costTotal = 0;
     bool odd = false, silent = true, finished = true;
-    float volume = 0.0f, fixedVolume = 0.0f, strength = 1.0f;
-    double power = 0.0;
-    int powerBlocks = 0;
+    float volume = 0.0f, fixedVolume = 0.0f, strength = 1.0f, pauseDb = -30.0f;
+    double power = 0.0, quietPart = 1e-3;
+    int powerBlocks = 0, quietBlocks = 0;
 };

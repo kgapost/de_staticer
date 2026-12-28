@@ -135,8 +135,8 @@ def train(kind, minutes, recipe, threads=4, device=None, out=None):
             if rng.random() < recipe.clean_share:
                 clip[0] = clip[1]
         if kind in LIVE_KINDS:  # the loudness is only known up to now
-            volume = follow_loudness(clips[:, 0])
-            return *(to_spectrum(c) * volume[..., None] for c in (clips[:, 0], clips[:, 1])), volume
+            volume, rule = follow_loudness(clips[:, 0])
+            return *(to_spectrum(c) * volume[..., None] for c in (clips[:, 0], clips[:, 1])), volume, rule
         clips = 0.1 * clips / (torch.sqrt(torch.mean(clips[:, :1] ** 2, -1, keepdim=True)) + 1e-4)
         return to_spectrum(clips[:, 0]), to_spectrum(clips[:, 1])
 
