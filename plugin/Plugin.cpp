@@ -1,5 +1,6 @@
 // The VST3 plugin: applies one of three networks to every channel.
 #include "Cleaner96.h"
+#include "Emphasis.h"
 #include "Pictures.h"
 #include "ProQ.h"
 #include "Reaper.h"
@@ -51,6 +52,14 @@ public:
             juce::NormalisableRange<float> (0.0f, 50.0f, 1.0f), 0.0f,
             juce::AudioParameterFloatAttributes().withLabel ("ms")));
         addParameter (freeze = new juce::AudioParameterBool ({ "freeze", 1 }, "Freeze", false));
+        addParameter (emphasisGain = new juce::AudioParameterFloat ({ "emphasis_gain", 1 }, "Emphasis gain",
+            juce::NormalisableRange<float> (0.0f, 10.0f, 0.1f), 0.0f,
+            juce::AudioParameterFloatAttributes().withLabel ("dB")));
+        addParameter (emphasisFrequency = new juce::AudioParameterFloat ({ "emphasis_frequency", 1 }, "Emphasis frequency", hertz, 1000.0f,
+            juce::AudioParameterFloatAttributes().withLabel ("Hz")));
+        juce::NormalisableRange<float> width (0.3f, 20.0f, 0.01f);
+        width.setSkewForCentre (2.5f);
+        addParameter (emphasisQ = new juce::AudioParameterFloat ({ "emphasis_q", 1 }, "Emphasis Q", width, 1.0f));
     }
 
     void prepareToPlay (double rate, int) override
@@ -127,6 +136,8 @@ public:
             }
         out.writeInt (windowWidth);
         out.writeInt (windowHeight);
+        for (auto* p : { emphasisGain, emphasisFrequency, emphasisQ })
+            out.writeFloat (p->get());
     }
     void setStateInformation (const void* data, int size) override
     {
@@ -148,8 +159,13 @@ public:
         if (in.getNumBytesRemaining() >= 8)
         {
             windowWidth = in.readInt();
-            windowHeight = in.readInt();
+            // Versions before 0.5.0 had no emphasis, so their windows were lower.
+            windowHeight = in.readInt() + (in.getNumBytesRemaining() >= 12 ? 0 : emphasisHeight);
         }
+        const bool complete = in.getNumBytesRemaining() >= 12;
+        *emphasisGain = complete ? in.readFloat() : 0.0f;
+        *emphasisFrequency = complete ? in.readFloat() : 1000.0f;
+        *emphasisQ = complete ? in.readFloat() : 1.0f;
     }
     void readFrozen (juce::MemoryInputStream& in)
     {
@@ -225,12 +241,17 @@ public:
     juce::AudioParameterFloat* high = nullptr;
     juce::AudioParameterFloat* attack = nullptr;
     juce::AudioParameterBool* freeze = nullptr;
+    juce::AudioParameterFloat* emphasisGain = nullptr;
+    juce::AudioParameterFloat* emphasisFrequency = nullptr;
+    juce::AudioParameterFloat* emphasisQ = nullptr;
+    static constexpr int emphasisHeight = 134;  // of its part of the window
     std::atomic<bool> works { true };
-    std::atomic<int> windowWidth { 680 }, windowHeight { 578 };
+    std::atomic<int> windowWidth { 680 }, windowHeight { 578 + emphasisHeight };
 
     // For the window. The frozen reduction lives here too, so it survives a stop of the DAW.
     std::array<Reduction, 2> reductions;
     std::atomic<int> numChannels { 2 };
+    std::atomic<float> emphasisPeak { 0.0f };  // the highest since the window looked, 1 is 0 dB
     std::atomic<bool> letThrough { false };  // the start of a note passed without reduction
 
 private:
@@ -241,6 +262,7 @@ private:
         float wet, strength, pause, low, high;
         bool listening, freeze;
         int network;
+        Bell emphasis;
     };
 
     void process (juce::AudioBuffer<float>& audio, bool bypassed)
@@ -249,7 +271,8 @@ private:
         if (channels.empty())
             return;
         const Settings settings { bypassed ? 0.0f : 1.0f, strength->get() / 100.0f, pause->get(),
-                                  low->get(), high->get(), listen->get() && ! bypassed, freeze->get(), mode->getIndex() };
+                                  low->get(), high->get(), listen->get() && ! bypassed, freeze->get(), mode->getIndex(),
+                                  { emphasisGain->get(), emphasisFrequency->get(), emphasisQ->get() } };
         const int hold = juce::roundToInt (attack->get() * samplesPerMs);
         const int count = juce::jmin (audio.getNumChannels(), (int) channels.size());
         std::array<float, piece> gates;
@@ -264,7 +287,11 @@ private:
             if (*std::min_element (gates.begin(), gates.begin() + n) < 0.5f)
                 letThrough = true;
             for (int c = 0; c < count; ++c)
-                channels[(size_t) c]->process (audio.getWritePointer (c, start), n, gates.data(), settings);
+            {
+                const float peak = channels[(size_t) c]->process (audio.getWritePointer (c, start), n, gates.data(), settings);
+                if (settings.emphasis.gain > 0.0f && peak > emphasisPeak)
+                    emphasisPeak = peak;
+            }
         }
     }
 
@@ -274,7 +301,8 @@ private:
     {
         virtual ~AnyChannel() = default;
         virtual void reset() = 0;
-        virtual void process (float* samples, int count, const float* gates, const Settings&) = 0;
+        // Returns the peak of the sound that the network gets.
+        virtual float process (float* samples, int count, const float* gates, const Settings&) = 0;
     };
 
     // All networks, plus the untouched sound with the same delay, for the bypass and the attack.
@@ -288,12 +316,13 @@ private:
         {
             for (auto& e : engines)
                 e.reset();
+            emphasis.reset();
             dry.fill (0.0f);
             place = 0;
             started = changing = false;
             fade = 0.0f;
         }
-        void process (float* samples, int n, const float* gates, const Settings& s) override
+        float process (float* samples, int n, const float* gates, const Settings& s) override
         {
             if (! started)
                 active = s.network;
@@ -314,9 +343,13 @@ private:
                 engines[e].setFreeze (s.freeze);
             }
             std::copy (samples, samples + n, clean.begin());
+            const float peak = emphasis.louder (clean.data(), n, s.emphasis);
+            if (changing)
+                std::copy (clean.begin(), clean.begin() + n, other.begin());
             engines[active].process (clean.data(), n);
             if (changing)
-                fadeOver (samples, n, s.network);
+                fadeOver (n, s.network);
+            emphasis.quieter (clean.data(), n);
             for (int i = 0; i < n; ++i)
             {
                 const float old = std::exchange (dry[(size_t) place], samples[i]);
@@ -326,10 +359,10 @@ private:
                 const float result = old + wet * gates[i] * (clean[(size_t) i] - old);
                 samples[i] = result + removed * (old - 2.0f * result);  // at 1: old - result
             }
+            return peak;
         }
-        void fadeOver (const float* samples, int n, int wanted)
+        void fadeOver (int n, int wanted)
         {
-            std::copy (samples, samples + n, other.begin());
             engines[next].process (other.data(), n);
             heard = juce::jmin (heard + n, 2 * Engine::rate);
             const bool ready = heard == 2 * Engine::rate && wanted == next;
@@ -352,6 +385,7 @@ private:
         }
         Engine engines[3];
         Reduction& reduction;
+        Emphasis emphasis { (double) Engine::rate, Engine::delay, piece };
         std::array<float, Engine::delay> dry {};
         std::array<float, piece> clean {}, other {};
         int place = 0, active = 0, next = 0, heard = 0;
@@ -374,10 +408,11 @@ public:
         : AudioProcessorEditor (p), plugin (p), bypassLink (*p.bypass, button), listenLink (*p.listen, listenButton),
           freezeLink (*p.freeze, freezeButton), strengthLink (*p.strength, strength),
           attackLink (*p.attack, attack), lowLink (*p.low, low), highLink (*p.high, high),
-          pauseLink (*p.pause, pause), modeLink (*p.mode, modeBox)
+          pauseLink (*p.pause, pause), emphasisGainLink (*p.emphasisGain, emphasisGain),
+          emphasisFrequencyLink (*p.emphasisFrequency, emphasisFrequency), emphasisQLink (*p.emphasisQ, emphasisQ), modeLink (*p.mode, modeBox)
     {
         for (juce::Component* c : std::initializer_list<juce::Component*> { &button, &listenButton, &freezeButton, &modeBox,
-                                                                            &modeTitle, &picture, &meter, &message, &exportButton })
+                                                                            &modeTitle, &picture, &emphasis, &meter, &message, &exportButton })
             addAndMakeVisible (c);
         listenButton.setTooltip ("You hear only what is removed.");
         const auto addSlider = [this] (juce::Slider& slider, juce::Label& title, const char* unit, double normal, const char* help)
@@ -390,6 +425,12 @@ public:
         };
         addSlider (attack, attackTitle, " ms", 0.0, "The start of every note passes without reduction for this long. 0 switches it off.");
         addSlider (strength, strengthTitle, " %", 100.0, "Makes every correction weaker, in dB.");
+        addSlider (emphasisFrequency, emphasisFrequencyTitle, " Hz", 1000.0, "The middle of the emphasis.");
+        addSlider (emphasisGain, emphasisGainTitle, " dB", 0.0, "Makes this area louder for the network, so it finds more there. "
+                                                               "Afterwards the area gets exactly as much quieter. 0 switches it off.");
+        addSlider (emphasisQ, emphasisQTitle, "", 1.0, "How narrow the emphasis is. The mouse wheel over the picture does the same.");
+        for (auto* s : { &emphasisFrequency, &emphasisGain, &emphasisQ })
+            s->setTextBoxStyle (juce::Slider::TextBoxRight, false, 66, 20);
         pause.setDoubleClickReturnValue (true, -30.0);
         freezeButton.setClickingTogglesState (true);
         freezeButton.setColour (juce::TextButton::buttonOnColourId, colours::blue);
@@ -399,8 +440,8 @@ public:
         message.setJustificationType (juce::Justification::centred);
         const int width = plugin.windowWidth, height = plugin.windowHeight;  // resized() changes them
         setResizable (true, true);
-        setResizeLimits (640, 440, 2400, 1600);
-        setSize (juce::jlimit (640, 2400, width), juce::jlimit (440, 1600, height));
+        setResizeLimits (640, 440 + Plugin::emphasisHeight, 2400, 1600);
+        setSize (juce::jlimit (640, 2400, width), juce::jlimit (440 + Plugin::emphasisHeight, 1600, height));
         timerCallback();
         startTimerHz (30);
     }
@@ -428,13 +469,24 @@ public:
         message.setBounds (last);
         auto sliders = area.removeFromBottom (2 * 30 + 6).withTrimmedBottom (6);
         area.removeFromBottom (8);
+        auto part = area.removeFromBottom (Plugin::emphasisHeight).withTrimmedTop (8);
+        auto row = part.removeFromBottom (26);
+        const int third = row.getWidth() / 3;
+        for (auto& [title, slider] : std::initializer_list<std::pair<juce::Label*, juce::Slider*>> {
+                 { &emphasisFrequencyTitle, &emphasisFrequency }, { &emphasisGainTitle, &emphasisGain }, { &emphasisQTitle, &emphasisQ } })
+        {
+            auto place = row.removeFromLeft (third);
+            title->setBounds (place.removeFromLeft (slider == &emphasisQ ? 26 : 44));
+            slider->setBounds (place);
+        }
+        emphasis.setBounds (part.withTrimmedBottom (4));
         picture.setBounds (area);  // gets all the space that is left
         for (auto& [title, slider] : std::initializer_list<std::pair<juce::Label*, juce::Slider*>> {
                  { &attackTitle, &attack }, { &strengthTitle, &strength } })
         {
-            auto row = sliders.removeFromTop (30);
-            title->setBounds (row.removeFromLeft (80));
-            slider->setBounds (row);
+            auto line = sliders.removeFromTop (30);
+            title->setBounds (line.removeFromLeft (80));
+            slider->setBounds (line);
         }
     }
 
@@ -445,6 +497,7 @@ private:
         picture.update (plugin.works ? plugin.numChannels.load() : 0, plugin.bypass->get(), frozen && holding,
                         plugin.strength->get() / 100.0f);
         meter.update (plugin.reductions, plugin.numChannels);
+        emphasis.update (plugin.emphasisPeak.exchange (0.0f));
         freezeButton.setButtonText (! frozen ? "Freeze" : holding ? "Frozen" : "Freeze: listening...");
         light = plugin.letThrough.exchange (false) ? 4 : juce::jmax (0, light - 1);
         attackTitle.setColour (juce::Label::textColourId, light > 0 ? colours::amber : colours::text);
@@ -513,15 +566,19 @@ private:
     juce::String note;
     int noteTime = 0;
     Slider attack, strength;
+    Slider emphasisFrequency, emphasisGain, emphasisQ;
     Slider low, high, pause;  // never shown: they connect the lines in the pictures to the settings
     ReductionPicture picture { plugin.reductions, low, high };
     PauseMeter meter { pause };
+    EmphasisPicture emphasis { emphasisFrequency, emphasisGain, emphasisQ };
     juce::TooltipWindow tooltips { this };
     juce::Label strengthTitle { {}, "Strength" },
-                attackTitle { {}, "Attack" }, modeTitle { {}, "Mode" }, message;
+                attackTitle { {}, "Attack" }, modeTitle { {}, "Mode" }, message,
+                emphasisFrequencyTitle { {}, "Freq" }, emphasisGainTitle { {}, "Gain" }, emphasisQTitle { {}, "Q" };
     ModeBox modeBox;
     juce::ButtonParameterAttachment bypassLink, listenLink, freezeLink;
-    juce::SliderParameterAttachment strengthLink, attackLink, lowLink, highLink, pauseLink;
+    juce::SliderParameterAttachment strengthLink, attackLink, lowLink, highLink, pauseLink,
+                                  emphasisGainLink, emphasisFrequencyLink, emphasisQLink;
     juce::ComboBoxParameterAttachment modeLink;
 };
 

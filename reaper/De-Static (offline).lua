@@ -7,7 +7,7 @@
 local TITLE = "De-Static (offline)"
 local FIELDS = "combined / gentle / gentler,Strength (%),Mix (%),Pause threshold (dB)," ..
   "Low limit (Hz),High limit (Hz),Attack (ms),Freeze (y/n),Save removed sound (y/n)," ..
-  "Bypass plugin after (y/n),extrawidth=160"
+  "Bypass plugin after (y/n),Emphasis (dB),Emphasis frequency (Hz),Emphasis Q,extrawidth=160"
 
 local function message(text) reaper.MB(text, TITLE, 0) end
 
@@ -55,6 +55,7 @@ local function find_plugin(object, prefix)
         method = ({ Gentle = "gentle", Gentler = "gentler" })[text("Mode")] or "combined",
         strength = number("Strength", "100"), mix = number("Mix", "100"), pause = number("Pause threshold", "-30"),
         low = number("Low limit", "30"), high = number("High limit", "20000"), attack = number("Attack", "0"),
+        gain = number("Emphasis gain", "0"), freq = number("Emphasis frequency", "1000"), q = number("Emphasis Q", "1"),
         freeze = is_on("Freeze"),
         state = function()
           local ok, chunk = call("_GetNamedConfigParm", fx, "vst_chunk")
@@ -68,18 +69,19 @@ end
 
 local function ask(plugin, names)
   local from = plugin or { method = "combined", strength = "100", mix = "100", pause = "-30", low = "30",
-                           high = "20000", attack = "0", freeze = false }
+                           high = "20000", attack = "0", gain = "0", freq = "1000", q = "1", freeze = false }
   local function yes(b) return b and "y" or "n" end
   local values = table.concat({ from.method, from.strength, from.mix, from.pause, from.low, from.high, from.attack,
-                                yes(from.freeze), "n", yes(plugin) }, ",")
+                                yes(from.freeze), "n", yes(plugin), from.gain, from.freq, from.q }, ",")
   local title = TITLE .. ": " .. names .. (plugin and "" or " (no plugin found, normal settings)")
-  local ok, answer = reaper.GetUserInputs(title, 10, FIELDS, values)
+  local ok, answer = reaper.GetUserInputs(title, 13, FIELDS, values)
   if not ok then return nil end
   local a = {}
   for value in (answer .. ","):gmatch("([^,]*),") do a[#a + 1] = value:match("^%s*(.-)%s*$") end
   local function is_yes(text) return text:lower():sub(1, 1) == "y" end
   local options = { "--method", a[1], "--strength", a[2], "--mix", a[3], "--pause=" .. a[4],
-                    "--low", a[5], "--high", a[6], "--attack", a[7] }
+                    "--low", a[5], "--high", a[6], "--attack", a[7],
+                    "--emphasis", a[11], "--emphasis-freq", a[12], "--emphasis-q", a[13] }
   return { options = options, name = a[1], freeze = is_yes(a[8]), removed = is_yes(a[9]), bypass = is_yes(a[10]) }
 end
 
@@ -162,7 +164,7 @@ local function main()
     local p = work.plugin
     work.key = "none"
     if p then
-      work.key = table.concat({ p.method, p.strength, p.mix, p.pause, p.low, p.high, p.attack }, "|")
+      work.key = table.concat({ p.method, p.strength, p.mix, p.pause, p.low, p.high, p.attack, p.gain, p.freq, p.q }, "|")
       -- A frozen reduction belongs to one plugin.
       if p.freeze then work.key = work.key .. work.owner .. p.state() end
     end

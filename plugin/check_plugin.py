@@ -5,6 +5,7 @@
 1. Outside the range of Low limit and High limit nothing changes, and inside it everything does.
 2. With Attack, the start of a note comes through untouched. Later the reduction is back.
    Before the note nothing may change, or the static clicks in the gap.
+4. Emphasis comes and goes without a trace when nothing is removed, also while its settings move.
 3. Freeze is a fixed EQ: it does not depend on the loudness, and a saved project keeps it.
 """
 import sys
@@ -93,6 +94,20 @@ def main():
     check("3. Frozen: size of the change (dB)", f"{size:.0f}", size > -80)
     check("3. Frozen: difference when the music is 20 dB quieter (dB)", f"{louder:.0f}", louder < -60)
     check("3. Frozen: difference after saving and loading (dB)", f"{loaded:.0f}", loaded < -60)
+    for rate, sound in ((SR, x), (2 * SR, np.interp(np.arange(2 * len(x)) / 2, np.arange(len(x)), x))):
+        still = run(plugin(strength=0), sound, rate)
+        fixed = run(plugin(strength=0, emphasis_gain_db=10, emphasis_frequency_hz=1000, emphasis_q=4), sound, rate)
+        p, moved = plugin(strength=0), []
+        run(p, sound[:4800], rate)
+        reference = plugin(strength=0)
+        run(reference, sound[:4800], rate)
+        for i in range(0, 4 * rate, 4800):
+            p.emphasis_gain_db, p.emphasis_frequency_hz, p.emphasis_q = 5 + 5 * np.sin(i), 300 + i % 9000, 1 + i / rate
+            moved.append(run(p, sound[i : i + 4800], rate, False) - run(reference, sound[i : i + 4800], rate, False))
+        a, b = level(fixed - still) - level(sound), level(np.concatenate(moved)) - level(sound)
+        check(f"4. Emphasis 10 dB / moving, at Strength 0 and {rate} Hz: difference (dB)", f"{a:.0f} / {b:.0f}", max(a, b) < -90)
+    louder = level(run(plugin(emphasis_gain_db=10, emphasis_frequency_hz=1800, emphasis_q=2), x) - run(plugin(), x)) - level(x)
+    check("4. Emphasis changes what the network does (dB)", f"{louder:.0f}", louder > -80)
     if not good:
         sys.exit("The plugin does not do what its controls say.")
 

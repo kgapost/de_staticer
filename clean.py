@@ -9,6 +9,7 @@
     python clean.py song.wav --pause -40        only much quieter moments count as a pause
     python clean.py song.wav --low 200 --high 8000   only reduce between 200 Hz and 8 kHz
     python clean.py song.wav --attack 20        the start of every note passes without reduction
+    python clean.py song.wav --emphasis 6 --emphasis-freq 1800   listen harder around 1.8 kHz
     python clean.py song.wav --freeze           one fixed EQ: the typical reduction of the file
     python clean.py song.wav --listen-removed   also writes cleaned/song_removed.wav
 
@@ -146,6 +147,21 @@ def fixed_eq(x, reduction, strength, low, high):
     return to_audio(to_spectrum(torch.from_numpy(np.asarray(x, float))[None]) * torch.from_numpy(gain), len(x))[0].numpy()
 
 
+def emphasize(x, gain, freq, q, back=False):
+    """Make the area around freq louder (gain in dB), or exactly as much quieter with back.
+
+    The same bell as in plugin/Emphasis.h, for one channel at 48 kHz.
+    """
+    if gain == 0 or len(x) == 0:
+        return x
+    size = 2 ** int(np.ceil(np.log2(len(x) + 4 * SR)))  # some silence at the end, so it does not wrap around
+    a, w = 10 ** (gain / 40), 2 * np.pi * freq / SR
+    z = np.exp(-2j * np.pi * np.fft.rfftfreq(size))
+    alpha = np.sin(w) / (2 * q)
+    louder, normal = (1 + part - 2 * np.cos(w) * z + (1 - part) * z**2 for part in (alpha * a, alpha / a))
+    return np.fft.irfft(np.fft.rfft(x, size) * (normal / louder if back else louder / normal), size)[: len(x)]
+
+
 def attack_gate(x, sr, attack):
     """How much of the reduction to apply at every moment (0 to 1). x is (samples, channels).
 
@@ -185,14 +201,14 @@ def attack_gate(x, sr, attack):
 
 
 def clean_channel(x, sr, method, model=None, strength=1, pause_db=PAUSE_DB, low=30, high=20000,
-                  freeze=False, frozen=None):
+                  freeze=False, frozen=None, emphasis=(0, 1000, 1)):
     """Clean one channel of any sample rate.
 
     freeze applies the typical reduction of the whole file as a fixed EQ. frozen is such an EQ
-    from the plugin, in dB. Then the method does not matter.
+    from the plugin, in dB. Then the method does not matter. emphasis is gain (dB), frequency and Q.
     """
-    before = resample(x, sr, SR)
-    y = before
+    original = resample(x, sr, SR)
+    before = y = emphasize(original, *emphasis)
     if frozen is None:
         if method in ("combined", "live", "gentle", "still_peaks"):
             from still_peaks import clean_up
@@ -205,10 +221,11 @@ def clean_channel(x, sr, method, model=None, strength=1, pause_db=PAUSE_DB, low=
         y = soften(before, y, strength, low, high)
     else:
         y = fixed_eq(before, frozen, strength, low, high)
+    y = emphasize(y, *emphasis, back=True)
     if sr == SR:
         return y
     # Only the change is converted back, so everything else stays exactly as it was.
-    return x + resample(y - before, SR, sr)[: len(x)]
+    return x + resample(y - original, SR, sr)[: len(x)]
 
 
 def clean_file(path, target, removed, args, model):
@@ -221,7 +238,8 @@ def clean_file(path, target, removed, args, model):
         curves = plugin_settings.frozen_reduction(args.frozen)
         curves = [curves[min(c, len(curves) - 1)] for c in range(x.shape[1])]
     y = np.stack([clean_channel(c, sr, args.method, model, args.strength / 100, args.pause, args.low, args.high,
-                                args.freeze, curve) for c, curve in zip(x.T, curves)], axis=1)
+                                args.freeze, curve, (args.emphasis, args.emphasis_freq, args.emphasis_q))
+                  for c, curve in zip(x.T, curves)], axis=1)
     y = x + args.mix / 100 * attack_gate(x, sr, args.attack)[:, None] * (y - x)
     write_wav(target, y, sr)
     if removed:
@@ -266,6 +284,12 @@ def add_settings(parser):
                         help="reduce nothing above this frequency (default: 20000 = no limit)")
     parser.add_argument("--attack", type=float, default=0, metavar="MS",
                         help="the start of every note passes without reduction for this long (0 to 50, default: 0)")
+    parser.add_argument("--emphasis", type=float, default=0, metavar="DB",
+                        help="make one area louder before the network, and as much quieter after it (0 to 10, default: 0)")
+    parser.add_argument("--emphasis-freq", type=float, default=1000, metavar="HZ",
+                        help="the middle of this area (30 to 20000, default: 1000)")
+    parser.add_argument("--emphasis-q", type=float, default=1, metavar="Q",
+                        help="how narrow it is (0.3 to 20, default: 1)")
     parser.add_argument("--freeze", action="store_true",
                         help="apply the typical reduction of the whole file as a fixed EQ")
     parser.add_argument("--frozen", type=Path, metavar="FILE",
@@ -281,6 +305,8 @@ def check_settings(parser, args):
         parser.error("--low and --high must be between 30 and 20000, and --low must not be above --high")
     if not 0 <= args.attack <= 50:
         parser.error("--attack must be between 0 and 50")
+    if not (0 <= args.emphasis <= 10 and 30 <= args.emphasis_freq <= 20000 and 0.3 <= args.emphasis_q <= 20):
+        parser.error("--emphasis must be between 0 and 10, --emphasis-freq between 30 and 20000, and --emphasis-q between 0.3 and 20")
 
 
 def main():

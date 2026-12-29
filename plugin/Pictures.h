@@ -1,6 +1,7 @@
 // The two pictures in the window: the input level, and where the reduction happens.
 #pragma once
 #include "Dips.h"
+#include "Emphasis.h"
 #include "Reduction.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
@@ -10,7 +11,7 @@
 namespace colours
 {
 const juce::Colour surface { 0xff11161c }, grid { 0xff2b343d }, text { 0xffc9d1d9 }, quiet { 0xff8b96a1 },
-                   blue { 0xff3987e5 }, amber { 0xffe0a030 };
+                   blue { 0xff3987e5 }, amber { 0xffe0a030 }, red { 0xffe5484d };
 }
 
 // Moves a slider from a picture, so that the DAW sees one movement of the mouse as one change.
@@ -337,6 +338,148 @@ private:
     int next = 0, merged = 0;
     float hover = -1.0f;
     bool frozen = false;
+};
+
+// The emphasis: a bell that can be moved with the mouse. It has the same frequencies as the picture
+// above it. It turns red when the sound gets louder than 0 dB.
+class EmphasisPicture final : public juce::Component
+{
+public:
+    EmphasisPicture (juce::Slider& f, juce::Slider& g, juce::Slider& width) : frequency (f), gain (g), q (width)
+    {
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    }
+
+    // Takes the highest peak since the last call. Call it 30 times per second. The warning stays until
+    // 2 seconds of sound were not too loud. Silence and a stopped DAW do not count, because they do
+    // not show that it is fine now.
+    void update (float peak)
+    {
+        const Bell bell { (float) gain.getValue(), (float) frequency.getValue(), (float) q.getValue() };
+        if (! (bell == judged))
+        {
+            judged = bell;
+            tooLoud = 0.0f;
+        }
+        if (peak > 1.0f)
+        {
+            const float over = 20.0f * std::log10 (peak);
+            tooLoud = warning > 0 ? juce::jmax (tooLoud, over) : over;
+            warning = 2 * 30;
+        }
+        else if (bell.gain <= 0.0f)
+            warning = 0;
+        else if (peak > 0.001f)  // -60 dB
+            warning = juce::jmax (0, warning - 1);
+        repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (colours::surface);
+        const auto area = plotArea();
+        const Bell bell { (float) gain.getValue(), (float) frequency.getValue(), (float) q.getValue() };
+        const bool on = bell.gain > 0.0f, red = warning > 0;
+        g.setFont (12.0f);
+        for (int db : { 0, 5, 10 })
+        {
+            const float y = toY ((float) db);
+            g.setColour (colours::grid);
+            g.drawHorizontalLine ((int) y, area.getX(), area.getRight());
+            g.setColour (colours::quiet);
+            if (db != 5)
+                g.drawText (db == 0 ? "0 dB" : "+10", 0, (int) y - 7, margin - 5, 14, juce::Justification::centredRight);
+        }
+        g.setColour (colours::grid);
+        for (float f : { 100.0f, 300.0f, 1000.0f, 3000.0f, 10000.0f })
+            g.drawVerticalLine ((int) toX (f), area.getY(), area.getBottom());
+
+        juce::Path line;
+        for (float x = area.getX(); x <= area.getRight(); x += 1.0f)
+            x == area.getX() ? line.startNewSubPath (x, toY (bell.at (toFrequency (x)))) : line.lineTo (x, toY (bell.at (toFrequency (x))));
+        auto fill = line;
+        fill.lineTo (area.getBottomRight());
+        fill.lineTo (area.getBottomLeft());
+        fill.closeSubPath();
+        const auto colour = red ? colours::red : on ? colours::amber : colours::quiet;
+        g.setColour (colour.withAlpha (0.25f));
+        g.fillPath (fill);
+        g.setColour (colour);
+        g.strokePath (line, juce::PathStrokeType (2.0f));
+        g.setColour (colours::text);
+        g.fillEllipse (juce::Rectangle<float> (11.0f, 11.0f).withCentre ({ toX (bell.frequency), toY (bell.gain) }));
+
+        g.setFont (13.0f);
+        g.drawText (on ? "Emphasis:  +" + juce::String (bell.gain, 1) + " dB at " + hertz (bell.frequency) + ",  Q " + juce::String (bell.q, 1)
+                       : "Emphasis is off.  Drag the dot up, use the wheel for Q",
+                    margin, 3, getWidth() - margin - 200, 18, juce::Justification::centredLeft);
+        if (red)
+        {
+            const auto box = juce::Rectangle<int> (getWidth() - 14 - 176, 3, 176, 18);
+            g.setColour (colours::red);
+            g.fillRoundedRectangle (box.toFloat(), 3.0f);
+            g.setColour (juce::Colours::white);
+            g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+            g.drawText (tooLoud > 0.0f ? "CLIP:  " + juce::String (tooLoud, 1) + " dB too loud" : juce::String ("CLIP:  checking again"), box, juce::Justification::centred);
+        }
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        sideways.start (frequency);
+        upwards.start (gain);
+        grabbed = e.position - juce::Point<float> (toX ((float) frequency.getValue()), toY ((float) gain.getValue()));
+        if (grabbed.getDistanceFromOrigin() > 14.0f)
+            grabbed = {};  // dragging somewhere else brings the dot there
+    }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        const auto area = plotArea();
+        const auto p = e.position - grabbed;
+        sideways.move (toFrequency (p.x));
+        upwards.move (juce::jlimit (0.0f, 10.0f, 10.0f * (area.getBottom() - p.y) / area.getHeight()));
+    }
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        sideways.stop();
+        upwards.stop();
+    }
+    void mouseDoubleClick (const juce::MouseEvent&) override
+    {
+        SliderDrag off;
+        off.start (gain);
+        off.move (0.0);
+        off.stop();
+    }
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& wheel) override
+    {
+        SliderDrag width;
+        width.start (q);
+        width.move (q.getValue() * std::pow (2.0, (double) (wheel.isReversed ? -wheel.deltaY : wheel.deltaY)));
+        width.stop();
+    }
+
+private:
+    static constexpr int margin = 42;  // like in the picture above
+    static constexpr float lowest = 30.0f, highest = 20000.0f;
+
+    juce::Rectangle<float> plotArea() const
+    {
+        return getLocalBounds().withTrimmedLeft (margin).withTrimmedRight (14).withTrimmedTop (28).withTrimmedBottom (8).toFloat();
+    }
+    float toX (float f) const { return plotArea().getX() + plotArea().getWidth() * std::log (f / lowest) / std::log (highest / lowest); }
+    float toFrequency (float x) const
+    {
+        return lowest * std::pow (highest / lowest, juce::jlimit (0.0f, 1.0f, (x - plotArea().getX()) / plotArea().getWidth()));
+    }
+    float toY (float db) const { return plotArea().getBottom() - plotArea().getHeight() * db / 10.0f; }
+
+    juce::Slider &frequency, &gain, &q;
+    SliderDrag sideways, upwards;
+    juce::Point<float> grabbed;
+    Bell judged;  // the settings that the warning is about
+    float tooLoud = 0.0f;
+    int warning = 0;
 };
 
 // The input level compared to the loudness of the music, with the pause threshold on top of it.

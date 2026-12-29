@@ -53,6 +53,15 @@ class TestSettings(unittest.TestCase):
         self.assertLess(level(clean.fixed_eq(x, curve, 1, 30, 20000) - y), -45)
         np.testing.assert_allclose(clean.fixed_eq(x, curve, 0, 30, 20000), x, atol=1e-9)
 
+    def test_emphasis(self):
+        x = tone(1000) + tone(3000)
+        np.testing.assert_array_equal(clean.emphasize(x, 0, 1000, 1), x)
+        louder = clean.emphasize(x, 10, 3000, 8)
+        self.assertLess(level(louder - tone(1000) - 10**0.5 * tone(3000)), -35)
+        self.assertLess(level(clean.emphasize(louder, 10, 3000, 8, back=True) - x), -120)
+        y = clean.clean_channel(x, SR, "still_peaks", strength=0, emphasis=(10, 3000, 8))
+        self.assertLess(level(y - x), -120)
+
     def test_attack(self):
         x = np.random.default_rng(0).standard_normal(2 * SR) * 0.1
         for start in (0.5, 1.0, 1.5):  # notes that fade away
@@ -89,7 +98,8 @@ class TestSettings(unittest.TestCase):
             source = folder / "Gitarre ü, 1.wav"
             write_wav(source, np.stack([tone(440, 1), tone(550, 1)], axis=1), SR)
             target, removed = folder / "new" / "ö.wav", folder / "new" / "ö removed.wav"
-            options = ["--method", "still_peaks", "--mix", "50", "--pause=-40", "--low", "200", "--attack", "5"]
+            options = ["--method", "still_peaks", "--mix", "50", "--pause=-40", "--low", "200", "--attack", "5",
+                       "--emphasis", "6", "--emphasis-freq", "1800", "--emphasis-q", "2"]
             lines = [[source, target, removed, *options], [folder / "no.wav", folder / "a.wav", "", *options],
                      [source, folder / "b.wav", "", *options, "--high", "100"]]
             job = folder / "job.txt"
