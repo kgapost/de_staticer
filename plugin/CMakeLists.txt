@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(DeStaticer VERSION 0.3.0 LANGUAGES C CXX)
+project(DeStaticer VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -32,7 +32,7 @@ juce_add_plugin(DeStaticer
     FORMATS VST3
     VST3_CATEGORIES Fx Restoration)
 target_sources(DeStaticer PRIVATE Plugin.cpp)
-juce_add_binary_data(weights SOURCES network.bin gentle.bin)
+juce_add_binary_data(weights SOURCES network.bin gentle.bin gentler.bin)
 target_compile_definitions(DeStaticer PUBLIC
     JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
 target_link_libraries(DeStaticer

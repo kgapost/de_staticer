@@ -27,9 +27,9 @@ def level(x):
     return 20 * np.log10(np.sqrt(np.mean(x[SR // 2 : -SR // 2] ** 2)) + 1e-12)
 
 
-def plugin_state(gains, freeze=True):
+def plugin_state(gains, freeze=True, mode=1):
     """What getStateInformation() in plugin/Plugin.cpp writes, somewhere in the data of a DAW."""
-    state = plugin_settings.SETTINGS.pack(False, 100, 80, 1, -30, 200, 8000, 10, freeze)
+    state = plugin_settings.SETTINGS.pack(False, 100, 80, mode, -30, 200, 8000, 10, freeze)
     for channel in gains:
         state += struct.pack("<?", True) + np.asarray(channel, "<f4").tobytes()
     return b"\x01\x00some header\x00\x01" + state + b"\x00the end"
@@ -72,7 +72,7 @@ class TestSettings(unittest.TestCase):
         gains[0, 128], gains[1, 200] = 0.1, 0.5
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "state"
-            for data in (plugin_state(gains), base64.b64encode(plugin_state(gains))):
+            for data in (plugin_state(gains), plugin_state(gains, mode=2), base64.b64encode(plugin_state(gains))):
                 path.write_bytes(data)
                 left, right = plugin_settings.frozen_reduction(path)
                 self.assertAlmostEqual(left[128], 20, places=4)

@@ -9,7 +9,8 @@ and differ only in their training.
     live       The elaborate network, trained for the plugin: long audio, music that
                changes, and a volume that follows the loudness.
     gentle     The elaborate network, trained to protect the music. It leaves more static.
-    gentle_live  The gentle network, trained for the plugin.
+    gentler    The gentle network, trained to avoid every change of the music above 1 dB.
+    gentle_live, gentler_live  The gentle and gentler networks, trained for the plugin.
 """
 from pathlib import Path
 
@@ -241,8 +242,8 @@ class Elaborate(nn.Module):
         return torch.cat([cleaned, spectrum[..., BINS:]], -1)
 
 
-KINDS = ("elaborate", "live", "gentle", "gentle_live")
-LIVE_KINDS = ("live", "gentle_live")  # these follow the loudness, like the plugin
+KINDS = ("elaborate", "live", "gentle", "gentler", "gentle_live", "gentler_live")
+LIVE_KINDS = ("live", "gentle_live", "gentler_live")  # these follow the loudness, like the plugin
 
 
 def load(kind):

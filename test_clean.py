@@ -46,7 +46,7 @@ class TestClean(unittest.TestCase):
         def with_pauses(v, pause):
             return np.concatenate([np.concatenate([p, pause]) for p in v.reshape(5, 2 * SR)])
 
-        for method in ("combined", "gentle"):
+        for method in ("combined", "gentle", "gentler"):
             model = clean.load_model(method)
             usual = score(music, x, clean.clean_channel(x, SR, method, model), SR)
             for pause in (np.zeros(4 * SR), noise):

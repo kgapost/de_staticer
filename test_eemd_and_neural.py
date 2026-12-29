@@ -132,6 +132,19 @@ class TestNeural(unittest.TestCase):
         torch.testing.assert_close(train.damage(clean - 0.5 * static, clean, x), -0.5 * static)
         torch.testing.assert_close(train.damage(clean + other, clean, clean), other)
 
+    def test_too_much_counts_only_large_changes_of_the_music(self):
+        rng = torch.Generator().manual_seed(0)
+        clean, static = torch.randn(2, 1, 20, neural.BINS, dtype=torch.complex64, generator=rng)
+        x = clean + static
+        for y in (clean, x, clean + 0.4 * static):  # static that is left does not count
+            self.assertLess(train.too_much(y, clean, x).max(), 1e-3)
+        for db, wanted in ((-0.5, 0), (0.5, 0), (-3, 2), (3, 2)):  # 1 dB is allowed here
+            found = train.too_much(clean * 10 ** (db / 20), clean, clean, limit=1)
+            torch.testing.assert_close(found, torch.full_like(found, wanted), atol=0.02, rtol=0)
+        bands = train.third_octaves(neural.BINS, neural.SR / neural.WINDOW)
+        self.assertEqual(bands[-1][1], neural.BINS)
+        self.assertTrue(all(a[1] == b[0] for a, b in zip(bands, bands[1:])))
+
     def test_hard_examples(self):
         for seed, make in [(s, m) for s in range(6000, 6004) for m in (make_hard_example, make_static_example)]:
             x, clean = make(seed, 4)

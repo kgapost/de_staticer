@@ -5,7 +5,7 @@
 
 -- Method can also be live, elaborate or still_peaks: see clean.py.
 local TITLE = "De-Static (offline)"
-local FIELDS = "Method (combined or gentle),Strength (%),Mix (%),Pause threshold (dB)," ..
+local FIELDS = "combined / gentle / gentler,Strength (%),Mix (%),Pause threshold (dB)," ..
   "Low limit (Hz),High limit (Hz),Attack (ms),Freeze (y/n),Save removed sound (y/n)," ..
   "Bypass plugin after (y/n),extrawidth=160"
 
@@ -52,7 +52,7 @@ local function find_plugin(object, prefix)
       local function number(name, normal) return (text(name) or ""):match("%-?[%d%.]+") or normal end
       local function is_on(name) return params[name] ~= nil and call("_GetParamNormalized", fx, params[name]) > 0.5 end
       return {
-        method = (text("Mode") or ""):find("Gentle") and "gentle" or "combined",
+        method = ({ Gentle = "gentle", Gentler = "gentler" })[text("Mode")] or "combined",
         strength = number("Strength", "100"), mix = number("Mix", "100"), pause = number("Pause threshold", "-30"),
         low = number("Low limit", "30"), high = number("High limit", "20000"), attack = number("Attack", "0"),
         freeze = is_on("Freeze"),

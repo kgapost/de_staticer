@@ -37,6 +37,7 @@ NAMES = {
     "elaborate": "Elaborate neural network",
     "combined": "Still peaks, then the elaborate network",
     "gentle": "Still peaks, then the gentle network",
+    "gentler": "Gentler neural network",
 }
 
 

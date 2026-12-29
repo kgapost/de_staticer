@@ -28,7 +28,7 @@ def frozen_reduction(path):
         if raw[start] > 1 or raw[start + SETTINGS.size - 1] != 1:
             continue
         _, mix, strength, mode, pause, low, high, attack, _ = SETTINGS.unpack_from(raw, start)
-        if not (0 <= mix <= 100 and 0 <= strength <= 100 and mode in (0, 1) and -60 <= pause <= -10
+        if not (0 <= mix <= 100 and 0 <= strength <= 100 and mode in (0, 1, 2) and -60 <= pause <= -10
                 and 30 <= low <= 20000 and 30 <= high <= 20000 and 0 <= attack <= 50):
             continue
         curves = []
