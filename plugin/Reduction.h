@@ -6,6 +6,16 @@
 #include <atomic>
 #include <cmath>
 
+// How much of the reduction a frequency gets. Outside of low and high it fades out over a third
+// of an octave. 30 Hz and 20 kHz mean no limit.
+inline float partInRange (float frequency, float low, float high)
+{
+    const float f = std::max (1.0f, frequency);
+    const float below = low > 30.0f ? 3.0f * std::log2 (low / f) : 0.0f;
+    const float above = high < 20000.0f ? 3.0f * std::log2 (f / high) : 0.0f;
+    return std::clamp (1.0f - below, 0.0f, 1.0f) * std::clamp (1.0f - above, 0.0f, 1.0f);
+}
+
 struct Reduction
 {
     static constexpr int bins = Network::bins;

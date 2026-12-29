@@ -1,6 +1,6 @@
 // The two pictures in the window: the input level, and where the reduction happens.
 #pragma once
-#include "Reduction.h"
+#include "Dips.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 #include <cmath>
@@ -56,6 +56,20 @@ public:
         for (size_t i = 0; i < ramp.size(); ++i)
             ramp[i] = g.getColourAtPosition ((double) i / (double) (ramp.size() - 1));
         heat.clear (heat.getBounds(), colours::surface);
+    }
+
+    // Draws a second line: the dips that would be exported.
+    void setDips (const std::vector<Dip>& dips)
+    {
+        approximation.clear();
+        if (! dips.empty())
+            for (int c = 0; c < columns; ++c)
+            {
+                float db = 0.0f;
+                for (const auto& d : dips)
+                    db -= d.at (lowest * std::pow (highest / lowest, ((float) c + 0.5f) / columns));
+                approximation.push_back (db);
+            }
     }
 
     // Takes the new blocks from the audio thread. Call it 30 times per second.
@@ -125,6 +139,18 @@ public:
         g.fillPath (fill);
         g.setColour (colours::blue);
         g.strokePath (line, juce::PathStrokeType (2.0f));
+        if (! approximation.empty())
+        {
+            juce::Path dips;
+            for (int c = 0; c < columns; ++c)
+            {
+                const float x = top.getX() + top.getWidth() * ((float) c + 0.5f) / columns;
+                const float y = top.getY() + top.getHeight() * juce::jmin (1.0f, approximation[(size_t) c] / range);
+                c == 0 ? dips.startNewSubPath (x, y) : dips.lineTo (x, y);
+            }
+            g.setColour (colours::text);
+            g.strokePath (dips, juce::PathStrokeType (1.2f));
+        }
 
         // The picture is a ring: the newest row is just above "next".
         const int x = (int) bottom.getX(), w = (int) bottom.getWidth(), y = (int) bottom.getY(), h = (int) bottom.getHeight();
@@ -231,7 +257,7 @@ private:
 
     void paintHeader (juce::Graphics& g) const
     {
-        juce::String title = frozen ? "Reduction, frozen" : "Reduction, average of the last seconds";
+        juce::String title = frozen ? (approximation.empty() ? "Reduction, frozen" : "Reduction, frozen.  White: the dips to export") : "Reduction, average of the last seconds";
         if (hover >= 0.0f)
         {
             const float f = toFrequency (hover);
@@ -282,6 +308,7 @@ private:
     std::array<float, Reduction::bins> fresh {};
     std::array<float, columns> average {}, newest {};
     std::array<juce::Colour, 256> ramp;
+    std::vector<float> approximation;
     juce::Image heat { juce::Image::RGB, columns, times, true, juce::SoftwareImageType() };
     SliderDrag drag;
     int next = 0, ticks = 0;

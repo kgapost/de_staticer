@@ -253,11 +253,11 @@ You probably cannot do this part alone. Ask the user to do it with you:
 - [ ] The plugin is found, its window opens, and it says "Working. Delay: 64 ms" in a project at 48 kHz.
 - [ ] At 96 kHz it works too. At 44.1 kHz it says "Not working: set the project to 48 or 96 kHz", and the sound passes through unchanged. That is intended.
 - [ ] The DAW corrects the delay: a track with the plugin stays in time with the other tracks, also with Bypass on.
-- [ ] Mode, Strength, Mix, Pause threshold, Low limit, High limit, Attack, Freeze, Bypass and Listen to removed work without clicks. A change of Mode is heard only after about 2 seconds. That is intended.
-- [ ] After saving and opening the project, all settings are back, also a frozen reduction, except Listen to removed. It is always off, so nobody renders with it by accident.
+- [ ] Mode, Strength, Pause threshold, Low limit, High limit, Attack, Freeze, Bypass and Delta work without clicks. A change of Mode is heard only after about 2 seconds. That is intended.
+- [ ] After saving and opening the project, all settings are back, also a frozen reduction, except Delta. It is always off, so nobody renders with it by accident.
 - [ ] It works on a mono and on a stereo track.
 
-**Measure it in the DAW.** Put these three files from `test_audio\` in a 48 kHz project, with the plugin at Strength 100%, Mix 100% and Pause threshold -30 dB. Render each file on its own from its start, as a 32-bit float WAV at 48 kHz, with the same file name, into an empty folder. Then run `.venv\Scripts\python measure.py that_folder`. Expected:
+**Measure it in the DAW.** Put these three files from `test_audio\` in a 48 kHz project, with the plugin at Strength 100% and Pause threshold -30 dB. Render each file on its own from its start, as a 32-bit float WAV at 48 kHz, with the same file name, into an empty folder. Then run `.venv\Scripts\python measure.py that_folder`. Expected:
 
 | File | Normal: removed / error | Gentle: removed / error |
 |---|---|---|
@@ -290,14 +290,16 @@ Small differences are fine. The script also says that 27 files are missing, whic
 | `Cleaner96.h/.cpp` | The same for 96 kHz, with a 48 kHz copy. |
 | `Reduction.h` | What is taken away, for the window and for Freeze. |
 | `Transients.h` | Finds the start of notes, for Attack. |
-| `Plugin.cpp` | The JUCE part: settings, window, Mode, Mix, Bypass, delay. |
+| `Plugin.cpp` | The JUCE part: settings, window, Mode, Bypass, delay. |
 | `Pictures.h` | The heatmap and the level meter in the window. |
+| `Dips.h`, `ProQ.h` | Find the dips for the export, and write the preset for Pro-Q 4. |
+| `Reaper.h` | In Reaper: adds Pro-Q 4 or ReaEQ with the dips behind the plugin. |
 | `network.bin`, `gentle.bin` | The two trained networks, built into the plugin. |
 | `export_weights.py` | Writes these two files. Only needed after a new training. |
 | `try_engine.cpp`, `check_engine.py` | The check of step 4. |
 | `check_plugin.py` | The check of the controls in step 5. |
 
-**Do not change** the plugin codes in `CMakeLists.txt` (`Dstc`, `Dst1`), the names of the settings (`bypass`, `listen`, `mode`, `strength`, `mix`, `pause`, `low`, `high`, `attack`, `freeze`), or the order in `getStateInformation`. Saved DAW projects need them. A new setting goes at the end.
+**Do not change** the plugin codes in `CMakeLists.txt` (`Dstc`, `Dst1`), the names of the settings (`bypass`, `listen`, `mode`, `strength`, `pause`, `low`, `high`, `attack`, `freeze`), or the order in `getStateInformation`. Saved DAW projects need them. A new setting goes at the end. Up to version 0.2.1 there was also a `mix`; its place in `getStateInformation` is kept, so old projects still open.
 
 ### When you are done
 
@@ -398,15 +400,17 @@ All networks have about 25,700 numbers to learn, which is very small.
 
 ## The plugin
 
-`plugin/` has a VST3 plugin that applies a live network, in mono or stereo. **Mode** chooses between two: Normal removes the most, Gentle protects the music. **Strength** makes every correction weaker, in dB. **Mix** adds the original sound (100% = only the cleaned sound). Strength is usually the better choice, because a mix brings the static back faster. **Pause threshold** decides what counts as a pause: sound this much quieter than the music (-30 dB at first) is cleaned, but the plugin does not learn from it. Move it up if the noise in your pauses is louder than that, and down if very quiet playing is taken for a pause. With **Listen to removed** you hear only what the plugin takes away.
+`plugin/` has a VST3 plugin that applies a live network, in mono or stereo. **Mode** chooses between two: Normal removes the most, Gentle protects the music. **Strength** makes every correction weaker, in dB. **Pause threshold** decides what counts as a pause: sound this much quieter than the music (-30 dB at first) is cleaned, but the plugin does not learn from it. Move it up if the noise in your pauses is louder than that, and down if very quiet playing is taken for a pause. With **Delta** you hear only what the plugin takes away.
 
 The window also shows what happens, and has controls to steer it. You can make it larger at its bottom right corner, and the project remembers the size.
 
-- **The picture** shows the reduction from 30 Hz to 20 kHz: the average of the last seconds at the top, and below it a heatmap of about 10 seconds. The brighter, the more is taken away. Point at a frequency to read the numbers. It shows the reduction before Mix and Attack.
+- **The picture** shows the reduction from 30 Hz to 20 kHz: the average of the last seconds at the top, and below it a heatmap of about 10 seconds. The brighter, the more is taken away. Point at a frequency to read the numbers. It shows the reduction before Attack.
 - **Low limit** and **High limit**: nothing is reduced below and above them. They are the two lines in the picture: move them with the mouse, or double-click one to switch it off. The reduction fades out over a third of an octave. 30 Hz and 20 kHz mean no limit.
 - **The level meter** shows the input compared to the loudness of the music, on the same scale as the pause threshold. Blue is music, amber is below the threshold. The white line is the **Pause threshold**: move it with the mouse, or double-click it for -30 dB.
 - **Attack** (0 to 50 ms) lets the start of every note through without reduction, and then takes 15 ms to come back. The static comes through for that moment too. It never opens before the note: in version 0.2.0 it opened 3 ms earlier, and the static was heard alone in the gap, like a click. It needs a clear pick: on the test music it found 39 of 41 notes in the riffs, but only about half of the notes in chords and leads.
 - **Freeze** keeps the average reduction of the last 3 seconds as a fixed EQ, until you switch it off. It is saved with the project. Strength and the limits still work on it, Mode does not. Like every fixed EQ it also cuts the notes that run into it: on `lead1_mixed` the music lost was 12.8 dB instead of 1.9. It suits resonances best (87% removed on `chords1_resonance`, 71% without Freeze). For tones, use less Strength.
+- **Export...** (with Freeze on) turns the frozen reduction into up to 3 bells for a normal equalizer: the deepest dips of at least 3 dB. The white line in the picture shows them. **Save as Pro-Q 4 preset** makes a preset for FabFilter Pro-Q 4. It is in Pro-Q 4 under "De-Staticer", with the name of the track and the time. It uses Strength and the limits as they are now. If the two channels differ, it uses their average. Pro-Q 4 must have its presets in `Documents/FabFilter/Presets/Pro-Q 4`. Switch the De-Staticer off when you use the preset, or the static is cut twice.
+- **To FabFilter Pro-Q 4** and **To ReaEQ** are in the same menu, only in Reaper. They add the equalizer with these dips right behind the De-Staticer, in the track or the item, and bypass the De-Staticer so nothing is cut twice. Choose it again after a change and the same equalizer gets the new dips: they use its first 3 bands, and your other bands stay. If you try both, the one you did not choose last is switched off. All of it is one undo step. They do not work in input effects or inside an effect container.
 
 To build it you need CMake and a C++ compiler (JUCE 9.0.7 is downloaded by itself). For Windows, follow the [handout](#handout-build-the-plugin-on-windows). On Linux:
 

@@ -1,6 +1,8 @@
 // The VST3 plugin: applies one of two networks to every channel.
 #include "Cleaner96.h"
 #include "Pictures.h"
+#include "ProQ.h"
+#include "Reaper.h"
 #include "Transients.h"
 #include <BinaryData.h>
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -25,7 +27,11 @@ public:
         std::memcpy (weights[0].data(), BinaryData::network_bin, sizeof weights[0]);
         std::memcpy (weights[1].data(), BinaryData::gentle_bin, sizeof weights[1]);
         addParameter (bypass = new juce::AudioParameterBool ({ "bypass", 1 }, "Bypass", false));
-        addParameter (listen = new juce::AudioParameterBool ({ "listen", 1 }, "Listen to removed", false));
+        addParameter (listen = new juce::AudioParameterBool ({ "listen", 1 }, "Delta", false,
+            juce::AudioParameterBoolAttributes().withStringFromValueFunction ([this] (bool on, int)
+            {
+                return juce::String (inReaper.searching ? Reaper::mark : on ? "On" : "Off");
+            })));
         addParameter (mode = new juce::AudioParameterChoice ({ "mode", 1 }, "Mode", { "Normal", "Gentle" }, 0));
         addParameter (strength = new juce::AudioParameterFloat ({ "strength", 1 }, "Strength",
             juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 100.0f,
@@ -33,9 +39,6 @@ public:
         addParameter (pause = new juce::AudioParameterFloat ({ "pause", 1 }, "Pause threshold",
             juce::NormalisableRange<float> (-60.0f, -10.0f, 1.0f), -30.0f,
             juce::AudioParameterFloatAttributes().withLabel ("dB")));
-        addParameter (mix = new juce::AudioParameterFloat ({ "mix", 1 }, "Mix",
-            juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 100.0f,
-            juce::AudioParameterFloatAttributes().withLabel ("%")));
         juce::NormalisableRange<float> hertz (30.0f, 20000.0f, 1.0f);
         hertz.setSkewForCentre (775.0f);
         addParameter (low = new juce::AudioParameterFloat ({ "low", 1 }, "Low limit", hertz, 30.0f,
@@ -100,12 +103,12 @@ public:
     }
 
     juce::AudioProcessorParameter* getBypassParameter() const override { return bypass; }
-    // "Listen to removed" is not saved, so a project never opens or renders with it by accident.
+    // "Delta" is not saved, so a project never opens or renders with it by accident.
     void getStateInformation (juce::MemoryBlock& state) override
     {
         juce::MemoryOutputStream out (state, false);
         out.writeBool (bypass->get());
-        out.writeFloat (mix->get());
+        out.writeFloat (100.0f);  // the place of Mix, which older versions had
         out.writeFloat (strength->get());
         out.writeByte ((char) mode->getIndex());
         out.writeFloat (pause->get());
@@ -128,7 +131,8 @@ public:
         juce::MemoryInputStream in (data, (size_t) juce::jmax (0, size), false);
         if (size >= 1)
             *bypass = in.readBool();
-        *mix = size >= 5 ? in.readFloat() : 100.0f;  // older versions had no mix
+        if (size >= 5)
+            in.readFloat();  // Mix, which older versions had
         *strength = size >= 9 ? in.readFloat() : 100.0f;
         *mode = size >= 10 && in.readByte() == 1 ? 1 : 0;
         *pause = size >= 14 ? in.readFloat() : -30.0f;
@@ -161,6 +165,39 @@ public:
         }
     }
 
+    void updateTrackProperties (const TrackProperties& track) override
+    {
+        const juce::ScopedLock lock (trackLock);
+        trackName = track.name.value_or (juce::String());
+    }
+    juce::String getTrackName() const
+    {
+        const juce::ScopedLock lock (trackLock);
+        return trackName;
+    }
+
+    // The frozen reduction as you hear it: with Strength and the limits.
+    Curve frozenCurve() const
+    {
+        Curve curve {};
+        const int count = numChannels;
+        int held = 0;
+        for (int c = 0; c < count; ++c)
+            if (reductions[(size_t) c].holding)
+            {
+                ++held;
+                for (int b = 0; b < Reduction::bins; ++b)
+                {
+                    const float amount = strength->get() / 100.0f * partInRange ((float) b * 48000.0f / 2048.0f, low->get(), high->get());
+                    const float gain = std::pow (reductions[(size_t) c].held[b].load(), amount);
+                    curve[(size_t) b] -= 20.0f * std::log10 (juce::jmax (0.001f, gain));
+                }
+            }
+        for (auto& db : curve)
+            db /= (float) juce::jmax (1, held);
+        return curve;
+    }
+
     const juce::String getName() const override { return "De-Staticer"; }
     double getTailLengthSeconds() const override { return Cleaner::delay / 48000.0; }
     bool acceptsMidi() const override { return false; }
@@ -172,12 +209,14 @@ public:
     void changeProgramName (int, const juce::String&) override {}
     bool hasEditor() const override { return true; }
     juce::AudioProcessorEditor* createEditor() override;
+    juce::VST3ClientExtensions* getVST3ClientExtensions() override { return &inReaper; }
+
+    Reaper inReaper;
 
     juce::AudioParameterBool* bypass = nullptr;
     juce::AudioParameterBool* listen = nullptr;
     juce::AudioParameterChoice* mode = nullptr;
     juce::AudioParameterFloat* strength = nullptr;
-    juce::AudioParameterFloat* mix = nullptr;
     juce::AudioParameterFloat* pause = nullptr;
     juce::AudioParameterFloat* low = nullptr;
     juce::AudioParameterFloat* high = nullptr;
@@ -206,7 +245,7 @@ private:
         const juce::ScopedNoDenormals noDenormals;
         if (channels.empty())
             return;
-        const Settings settings { bypassed ? 0.0f : mix->get() / 100.0f, strength->get() / 100.0f, pause->get(),
+        const Settings settings { bypassed ? 0.0f : 1.0f, strength->get() / 100.0f, pause->get(),
                                   low->get(), high->get(), listen->get() && ! bypassed, freeze->get(), mode->getIndex() };
         const int hold = juce::roundToInt (attack->get() * samplesPerMs);
         const int count = juce::jmin (audio.getNumChannels(), (int) channels.size());
@@ -235,7 +274,7 @@ private:
         virtual void process (float* samples, int count, const float* gates, const Settings&) = 0;
     };
 
-    // Both networks, plus the untouched sound with the same delay, for the mix and the bypass.
+    // Both networks, plus the untouched sound with the same delay, for the bypass and the attack.
     // Only the chosen network works. After a change the new one first listens for a while,
     // because it has to get to know the sound. Then the sound fades over to it.
     template <typename Engine>
@@ -316,6 +355,8 @@ private:
         float wet = 1.0f, removed = 0.0f, fade = 0.0f;
     };
 
+    juce::CriticalSection trackLock;
+    juce::String trackName;
     Weights weights {};
     std::vector<std::unique_ptr<AnyChannel>> channels;
     Transients transients;
@@ -327,13 +368,14 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer
 public:
     explicit Editor (Plugin& p)
         : AudioProcessorEditor (p), plugin (p), bypassLink (*p.bypass, button), listenLink (*p.listen, listenButton),
-          freezeLink (*p.freeze, freezeButton), strengthLink (*p.strength, strength), mixLink (*p.mix, mix),
+          freezeLink (*p.freeze, freezeButton), strengthLink (*p.strength, strength),
           attackLink (*p.attack, attack), lowLink (*p.low, low), highLink (*p.high, high),
           pauseLink (*p.pause, pause), modeLink (*p.mode, modeBox)
     {
         for (juce::Component* c : std::initializer_list<juce::Component*> { &button, &listenButton, &freezeButton, &modeBox,
-                                                                            &modeTitle, &picture, &meter, &message })
+                                                                            &modeTitle, &picture, &meter, &message, &exportButton })
             addAndMakeVisible (c);
+        listenButton.setTooltip ("You hear only what is removed.");
         const auto addSlider = [this] (juce::Slider& slider, juce::Label& title, const char* unit, double normal, const char* help)
         {
             addAndMakeVisible (slider);
@@ -344,11 +386,12 @@ public:
         };
         addSlider (attack, attackTitle, " ms", 0.0, "The start of every note passes without reduction for this long. 0 switches it off.");
         addSlider (strength, strengthTitle, " %", 100.0, "Makes every correction weaker, in dB.");
-        addSlider (mix, mixTitle, " %", 100.0, "Adds the original sound. 100 % is only the cleaned sound.");
         pause.setDoubleClickReturnValue (true, -30.0);
         freezeButton.setClickingTogglesState (true);
         freezeButton.setColour (juce::TextButton::buttonOnColourId, colours::blue);
         freezeButton.setTooltip ("Keeps the average reduction of the last 3 seconds, until you switch it off.");
+        exportButton.setTooltip ("Up to 3 dips that come close to the frozen reduction, for a normal equalizer. Needs Freeze.");
+        exportButton.onClick = [this] { showExports(); };
         message.setJustificationType (juce::Justification::centred);
         const int width = plugin.windowWidth, height = plugin.windowHeight;  // resized() changes them
         setResizable (true, true);
@@ -368,7 +411,7 @@ public:
         auto area = getLocalBounds().reduced (16);
         auto top = area.removeFromTop (32);
         button.setBounds (top.removeFromLeft (90));
-        listenButton.setBounds (top.removeFromLeft (155));
+        listenButton.setBounds (top.removeFromLeft (80));
         freezeButton.setBounds (top.removeFromRight (150));
         top.removeFromRight (12);
         modeTitle.setBounds (top.removeFromLeft (50));
@@ -376,12 +419,14 @@ public:
         area.removeFromTop (10);
         meter.setBounds (area.removeFromTop (72));
         area.removeFromTop (8);
-        message.setBounds (area.removeFromBottom (24));
-        auto sliders = area.removeFromBottom (3 * 30 + 6).withTrimmedBottom (6);
+        auto last = area.removeFromBottom (26);
+        exportButton.setBounds (last.removeFromRight (100));
+        message.setBounds (last);
+        auto sliders = area.removeFromBottom (2 * 30 + 6).withTrimmedBottom (6);
         area.removeFromBottom (8);
         picture.setBounds (area);  // gets all the space that is left
         for (auto& [title, slider] : std::initializer_list<std::pair<juce::Label*, juce::Slider*>> {
-                 { &attackTitle, &attack }, { &strengthTitle, &strength }, { &mixTitle, &mix } })
+                 { &attackTitle, &attack }, { &strengthTitle, &strength } })
         {
             auto row = sliders.removeFromTop (30);
             title->setBounds (row.removeFromLeft (80));
@@ -398,9 +443,52 @@ private:
         freezeButton.setButtonText (! frozen ? "Freeze" : holding ? "Frozen" : "Freeze: listening...");
         light = plugin.letThrough.exchange (false) ? 4 : juce::jmax (0, light - 1);
         attackTitle.setColour (juce::Label::textColourId, light > 0 ? colours::amber : colours::text);
-        message.setText (plugin.works ? "Working. Delay: 64 ms"
-                                      : "Not working: set the project to 48 or 96 kHz",
+        const auto curve = frozen && holding ? plugin.frozenCurve() : Curve {};
+        if (curve != dipsOf)
+        {
+            dipsOf = curve;
+            dips = findDips (curve);
+            picture.setDips (dips);
+        }
+        exportButton.setEnabled (! dips.empty());
+        noteTime = juce::jmax (0, noteTime - 1);
+        message.setText (noteTime > 0 ? note : plugin.works ? "Working. Delay: 64 ms"
+                                                            : "Not working: set the project to 48 or 96 kHz",
                          juce::dontSendNotification);
+    }
+    void show (const juce::String& text)
+    {
+        note = text;
+        noteTime = 10 * 30;
+    }
+    void showExports()
+    {
+        juce::PopupMenu menu;
+        if (plugin.inReaper.isHere())
+        {
+            menu.addItem ("To FabFilter Pro-Q 4", [this] { addEqualizer (Reaper::Equalizer::proQ); });
+            menu.addItem ("To ReaEQ", [this] { addEqualizer (Reaper::Equalizer::reaEQ); });
+            menu.addSeparator();
+        }
+        menu.addItem ("Save as Pro-Q 4 preset", [this]
+        {
+            const auto file = ProQ::save (dips, plugin.getTrackName());
+            show (file == juce::File() ? "Not saved. Is this folder there? " + ProQ::folder().getFullPathName()
+                                       : "Saved in Pro-Q 4 under De-Staticer: " + file.getFileNameWithoutExtension());
+        });
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (exportButton).withDeletionCheck (*this));
+    }
+    // Later, not inside the click: Reaper may close this window when it adds a plugin.
+    void addEqualizer (Reaper::Equalizer kind)
+    {
+        juce::MessageManager::callAsync ([window = juce::Component::SafePointer<Editor> (this), kind]
+        {
+            if (window == nullptr)
+                return;
+            const auto problem = window->plugin.inReaper.add (kind, std::vector<Dip> (window->dips));
+            if (window != nullptr)
+                window->show (problem.isEmpty() ? "The equalizer is behind this plugin, which is now bypassed" : problem);
+        });
     }
     struct ModeBox final : juce::ComboBox  // needs its choices before it is linked
     {
@@ -412,18 +500,22 @@ private:
     };
     Plugin& plugin;
     int light = 0;
-    juce::ToggleButton button { "Bypass" }, listenButton { "Listen to removed" };
-    juce::TextButton freezeButton { "Freeze" };
-    Slider attack, strength, mix;
+    juce::ToggleButton button { "Bypass" }, listenButton { "Delta" };
+    juce::TextButton freezeButton { "Freeze" }, exportButton { "Export..." };
+    std::vector<Dip> dips;  // of the frozen reduction
+    Curve dipsOf {};
+    juce::String note;
+    int noteTime = 0;
+    Slider attack, strength;
     Slider low, high, pause;  // never shown: they connect the lines in the pictures to the settings
     ReductionPicture picture { plugin.reductions, low, high };
     PauseMeter meter { pause };
     juce::TooltipWindow tooltips { this };
-    juce::Label strengthTitle { {}, "Strength" }, mixTitle { {}, "Mix" },
+    juce::Label strengthTitle { {}, "Strength" },
                 attackTitle { {}, "Attack" }, modeTitle { {}, "Mode" }, message;
     ModeBox modeBox;
     juce::ButtonParameterAttachment bypassLink, listenLink, freezeLink;
-    juce::SliderParameterAttachment strengthLink, mixLink, attackLink, lowLink, highLink, pauseLink;
+    juce::SliderParameterAttachment strengthLink, attackLink, lowLink, highLink, pauseLink;
     juce::ComboBoxParameterAttachment modeLink;
 };
 

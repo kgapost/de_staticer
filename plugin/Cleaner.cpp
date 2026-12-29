@@ -61,12 +61,7 @@ void Cleaner::setRange (float low, float high)
     lowest = low;
     highest = high;
     for (int b = 0; b < Network::bins; ++b)
-    {
-        const float f = std::max (1.0f, (float) (b * rate) / window);
-        const float below = low > 30.0f ? 3.0f * std::log2 (low / f) : 0.0f;
-        const float above = high < 20000.0f ? 3.0f * std::log2 (f / high) : 0.0f;
-        part[b] = std::clamp (1.0f - below, 0.0f, 1.0f) * std::clamp (1.0f - above, 0.0f, 1.0f);
-    }
+        part[b] = partInRange ((float) (b * rate) / window, low, high);
 }
 
 void Cleaner::process (float* samples, int count)

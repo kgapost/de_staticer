@@ -43,7 +43,7 @@ local function find_plugin(object, prefix)
       local _, name = call("_GetParamName", fx, p, "")
       params[name] = params[name] or p  -- Reaper adds a Bypass of its own at the end
     end
-    if params["Listen to removed"] and params["Pause threshold"] then  -- also when it was renamed
+    if params["Strength"] and params["Pause threshold"] then  -- also when it was renamed
       local function text(name)
         if not params[name] then return nil end  -- an older version of the plugin
         local _, value = call("_GetFormattedParamValue", fx, params[name], "")
