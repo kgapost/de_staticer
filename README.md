@@ -147,9 +147,10 @@ This part is for the next Claude (or person), who builds the VST3 plugin on a Wi
 
 **Where things stand**
 
-- The plugin is finished and works on Linux, in a small test program that loads it like a DAW.
-- It has **never** been compiled with Visual Studio, and never been opened in a real DAW. `setup.bat` has never run on Windows either. Finding out is your job.
-- On 28 December 2026 this version was built on Linux with the build commands below (without `-A x64`), and passed the check in step 4.
+- The plugin works on Linux and on Windows. On 28 December 2026 it was built on Windows 11 with Visual Studio 2022 Build Tools (MSVC 19.44) and CMake 4.5, without any repair. It passed steps 4 and 5, and `setup.bat` worked too.
+- A user has tried version 0.1.0 on real material and says it works quite well. The list in step 6 has not been checked point by point.
+- Version 0.2.0 added the pictures, Low limit, High limit, Attack and Freeze. It passed the same checks on Windows, but has not been built on Linux yet.
+- On 28 December 2026 version 0.1.0 was built on Linux with the build commands below (without `-A x64`), and passed the check in step 4.
 
 **Your goal:** a `De-Staticer.vst3` for 64-bit Windows that passes steps 4 and 5 and works in the user's DAW.
 
@@ -236,6 +237,13 @@ The script stops with an error if a difference in line 1 or 4 is too large. The 
    $p.ExitCode
    ```
 
+3. **Check the controls** (Low limit, High limit, Attack, Freeze) in a small Python host. It must end without "BAD".
+
+   ```
+   .venv\Scripts\python -m pip install pedalboard
+   .venv\Scripts\python plugin\check_plugin.py plugin\build\DeStaticer_artefacts\Release\VST3\De-Staticer.vst3
+   ```
+
 ### Step 6: install it and try it in the DAW
 
 Copy the whole folder `De-Staticer.vst3` to `C:\Program Files\Common Files\VST3` (needs administrator rights, and the DAW must be closed). Then let the DAW search for new plugins. It is listed as "De-Staticer" by "de_staticer".
@@ -245,8 +253,8 @@ You probably cannot do this part alone. Ask the user to do it with you:
 - [ ] The plugin is found, its window opens, and it says "Working. Delay: 64 ms" in a project at 48 kHz.
 - [ ] At 96 kHz it works too. At 44.1 kHz it says "Not working: set the project to 48 or 96 kHz", and the sound passes through unchanged. That is intended.
 - [ ] The DAW corrects the delay: a track with the plugin stays in time with the other tracks, also with Bypass on.
-- [ ] Mode, Strength, Mix, Pause threshold, Bypass and Listen to removed work without clicks. A change of Mode is heard only after about 2 seconds. That is intended.
-- [ ] After saving and opening the project, all settings are back, except Listen to removed. It is always off, so nobody renders with it by accident.
+- [ ] Mode, Strength, Mix, Pause threshold, Low limit, High limit, Attack, Freeze, Bypass and Listen to removed work without clicks. A change of Mode is heard only after about 2 seconds. That is intended.
+- [ ] After saving and opening the project, all settings are back, also a frozen reduction, except Listen to removed. It is always off, so nobody renders with it by accident.
 - [ ] It works on a mono and on a stereo track.
 
 **Measure it in the DAW.** Put these three files from `test_audio\` in a 48 kHz project, with the plugin at Strength 100%, Mix 100% and Pause threshold -30 dB. Render each file on its own from its start, as a 32-bit float WAV at 48 kHz, with the same file name, into an empty folder. Then run `.venv\Scripts\python measure.py that_folder`. Expected:
@@ -280,12 +288,16 @@ Small differences are fine. The script also says that 27 files are missing, whic
 | `Four.h` | Calculates four numbers at once, for Intel/AMD (SSE2) and ARM (NEON). |
 | `Cleaner.h/.cpp` | Cleans one channel at 48 kHz: blocks, loudness, pauses, Strength. Spreads the work evenly over time. |
 | `Cleaner96.h/.cpp` | The same for 96 kHz, with a 48 kHz copy. |
+| `Reduction.h` | What is taken away, for the window and for Freeze. |
+| `Transients.h` | Finds the start of notes, for Attack. |
 | `Plugin.cpp` | The JUCE part: settings, window, Mode, Mix, Bypass, delay. |
+| `Pictures.h` | The heatmap and the level meter in the window. |
 | `network.bin`, `gentle.bin` | The two trained networks, built into the plugin. |
 | `export_weights.py` | Writes these two files. Only needed after a new training. |
 | `try_engine.cpp`, `check_engine.py` | The check of step 4. |
+| `check_plugin.py` | The check of the controls in step 5. |
 
-**Do not change** the plugin codes in `CMakeLists.txt` (`Dstc`, `Dst1`), the names of the settings (`bypass`, `listen`, `mode`, `strength`, `mix`, `pause`), or the order in `getStateInformation`. Saved DAW projects need them. A new setting goes at the end.
+**Do not change** the plugin codes in `CMakeLists.txt` (`Dstc`, `Dst1`), the names of the settings (`bypass`, `listen`, `mode`, `strength`, `mix`, `pause`, `low`, `high`, `attack`, `freeze`), or the order in `getStateInformation`. Saved DAW projects need them. A new setting goes at the end.
 
 ### When you are done
 
@@ -369,7 +381,7 @@ python -m unittest
 5. Improve bands with a bigger network. More training audio alone did not help.
 6. Let a network only *find* the static and let method 1 remove it. Running one after the other already helps.
 7. Train the live networks again. `train.py live` and `gentle_live` already use the new pause rules, but the saved networks have never been trained with them. The other networks do not use the rules in training yet.
-8. Build the plugin for Windows and try it in a DAW: see the [handout](#handout-build-the-plugin-on-windows). After that, build it for Mac.
+8. Go through the DAW list in step 6 of the [handout](#handout-build-the-plugin-on-windows). After that, build the plugin for Mac.
 
 ## The methods
 
@@ -386,7 +398,17 @@ All networks have about 25,700 numbers to learn, which is very small.
 
 ## The plugin
 
-`plugin/` has a VST3 plugin that applies a live network, in mono or stereo. **Mode** chooses between two: Normal removes the most, Gentle protects the music. There are also two knobs, a slider and a bypass. **Strength** makes every correction weaker, in dB. **Mix** adds the original sound (100% = only the cleaned sound). Strength is usually the better choice, because a mix brings the static back faster. **Pause threshold** decides what counts as a pause: sound this much quieter than the music (-30 dB at first) is cleaned, but the plugin does not learn from it. Move it up if the noise in your pauses is louder than that, and down if very quiet playing is taken for a pause. With **Listen to removed** you hear only what the plugin takes away. To build it you need CMake and a C++ compiler (JUCE 9.0.7 is downloaded by itself). For Windows, follow the [handout](#handout-build-the-plugin-on-windows). On Linux:
+`plugin/` has a VST3 plugin that applies a live network, in mono or stereo. **Mode** chooses between two: Normal removes the most, Gentle protects the music. **Strength** makes every correction weaker, in dB. **Mix** adds the original sound (100% = only the cleaned sound). Strength is usually the better choice, because a mix brings the static back faster. **Pause threshold** decides what counts as a pause: sound this much quieter than the music (-30 dB at first) is cleaned, but the plugin does not learn from it. Move it up if the noise in your pauses is louder than that, and down if very quiet playing is taken for a pause. With **Listen to removed** you hear only what the plugin takes away.
+
+The window also shows what happens, and has controls to steer it:
+
+- **The picture** shows the reduction from 30 Hz to 20 kHz: the average of the last seconds at the top, and below it a heatmap of about 10 seconds. The brighter, the more is taken away. Point at a frequency to read the numbers. It shows the reduction before Mix and Attack.
+- **Low limit** and **High limit**: nothing is reduced below and above them. You can also move the two lines in the picture. The reduction fades out over a third of an octave. 30 Hz and 20 kHz mean no limit.
+- **The level meter** shows the input compared to the loudness of the music, on the same scale as the pause threshold. Blue is music, amber is below the threshold. You can move the line in it.
+- **Attack** (0 to 50 ms) lets the start of every note through without reduction, and then takes 10 ms to come back. The static comes through for that moment too. It needs a clear pick: on the test music it found 39 of 41 notes in the riffs, but only about half of the notes in chords and leads.
+- **Freeze** keeps the average reduction of the last 3 seconds as a fixed EQ, until you switch it off. It is saved with the project. Strength and the limits still work on it, Mode does not. Like every fixed EQ it also cuts the notes that run into it: on `lead1_mixed` the music lost was 12.8 dB instead of 1.9. It suits resonances best (87% removed on `chords1_resonance`, 71% without Freeze). For tones, use less Strength.
+
+To build it you need CMake and a C++ compiler (JUCE 9.0.7 is downloaded by itself). For Windows, follow the [handout](#handout-build-the-plugin-on-windows). On Linux:
 
 ```
 cmake -S plugin -B plugin/build
@@ -436,7 +458,7 @@ python plugin/export_weights.py
 
 The first three commands need 18 GB of disk space and took about 70 minutes on a PC with 32 threads. The training needs 14 GB of memory on the graphics card, and it first starts from the elaborate network in `models/`.
 
-It was only built and tested on Linux, in a small test program, not in a DAW. JUCE has its own licence (AGPL or commercial), which matters if you share the plugin.
+JUCE has its own licence (AGPL or commercial), which matters if you share the plugin.
 
 ## The test audio
 
