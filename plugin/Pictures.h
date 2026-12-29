@@ -1,4 +1,4 @@
-// The two pictures in the window: where the reduction happens, and the input level.
+// The two pictures in the window: the input level, and where the reduction happens.
 #pragma once
 #include "Reduction.h"
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -24,6 +24,19 @@ public:
 private:
     std::optional<juce::Slider::ScopedDragNotification> notification;
 };
+
+// A line that can be moved with the mouse, fatter in the middle.
+inline void drawHandle (juce::Graphics& g, float x, float top, float bottom, float middle, float size)
+{
+    g.setColour (colours::text);
+    g.fillRect (x - 0.75f, top, 1.5f, bottom - top);
+    g.fillRoundedRectangle (x - 4.0f, middle - size / 2.0f, 8.0f, size, 3.0f);
+}
+
+inline juce::String hertz (double f)
+{
+    return f < 1000.0 ? juce::String (juce::roundToInt (f)) + " Hz" : juce::String (f / 1000.0, f < 10000.0 ? 2 : 1) + " kHz";
+}
 
 // Top: the average reduction. Below: a heatmap of the last 10 seconds, newest at the top.
 // The two lines are the limits of the reduction, and can be moved with the mouse.
@@ -128,12 +141,23 @@ public:
         g.setColour (juce::Colour (0xff000000).withAlpha (0.6f));
         g.fillRect (both.withRight (lowX));
         g.fillRect (both.withLeft (highX));
-        g.setColour (colours::text);
-        for (float edge : { lowX, highX })
+        const float middle = top.getBottom() + 2.0f;
+        drawHandle (g, lowX, both.getY(), both.getBottom(), middle, 26.0f);
+        drawHandle (g, highX, both.getY(), both.getBottom(), middle, 26.0f);
+        const auto label = [&] (const juce::Slider& s, float x)
         {
-            g.fillRect (edge - 0.75f, both.getY(), 1.5f, both.getHeight());
-            g.fillRoundedRectangle (edge - 4.0f, top.getBottom() - 12.0f, 8.0f, 24.0f, 3.0f);
-        }
+            const juce::String text = hertz (s.getValue());
+            const float width = 58.0f, left = x + 8.0f + width < both.getRight() ? x + 8.0f : x - 8.0f - width;
+            g.setColour (colours::surface.withAlpha (0.85f));
+            g.fillRoundedRectangle (left, middle - 9.0f, width, 18.0f, 3.0f);
+            g.setColour (colours::text);
+            g.setFont (12.0f);
+            g.drawText (text, juce::Rectangle<float> (left, middle - 9.0f, width, 18.0f), juce::Justification::centred);
+        };
+        if (low.getValue() > lowest || drag.slider == &low)
+            label (low, lowX);
+        if (high.getValue() < highest || drag.slider == &high)
+            label (high, highX);
 
         paintHeader (g);
         if (hover >= 0.0f && drag.slider == nullptr)
@@ -164,9 +188,18 @@ public:
             drag.move (juce::jmax (f, low.getValue()));
     }
     void mouseUp (const juce::MouseEvent&) override { drag.stop(); }
+    void mouseDoubleClick (const juce::MouseEvent& e) override  // back to no limit
+    {
+        if (auto* s = near (e.position.x))
+        {
+            drag.start (*s);
+            drag.move (s == &low ? lowest : highest);
+            drag.stop();
+        }
+    }
 
 private:
-    static constexpr int columns = 480, times = 150, margin = 42;
+    static constexpr int columns = 960, times = 150, margin = 42;
     static constexpr float range = 30.0f, lowest = 30.0f, highest = 20000.0f;
 
     juce::Rectangle<float> plotArea() const
@@ -203,8 +236,7 @@ private:
         {
             const float f = toFrequency (hover);
             const auto c = (size_t) juce::jlimit (0, columns - 1, (int) ((hover - curveArea().getX()) / curveArea().getWidth() * columns));
-            title = (f < 1000.0f ? juce::String ((int) f) + " Hz" : juce::String (f / 1000.0f, 2) + " kHz")
-                  + ":  average -" + juce::String (average[c], 1) + " dB,  now -" + juce::String (newest[c], 1) + " dB";
+            title = hertz (f) + ":  average -" + juce::String (average[c], 1) + " dB,  now -" + juce::String (newest[c], 1) + " dB";
         }
         g.setColour (colours::text);
         g.setFont (13.0f);
@@ -273,8 +305,9 @@ public:
 
     void paint (juce::Graphics& g) override
     {
+        g.fillAll (colours::surface);
         const auto bar = barArea();
-        g.setColour (colours::surface);
+        g.setColour (colours::grid);
         g.fillRect (bar);
         const float limit = (float) threshold.getValue();
         const float height = (bar.getHeight() - 2.0f * (float) (channels - 1)) / (float) channels;
@@ -287,20 +320,26 @@ public:
             g.fillRect (bar.withY (bar.getY() + (float) c * (height + 2.0f)).withHeight (height).withRight (juce::jmax (bar.getX(), toX (level))));
         }
         g.setFont (12.0f);
+        g.setColour (colours::quiet);
         for (int db : { -60, -50, -40, -30, -20, -10, 0, 10 })
-        {
-            g.setColour (colours::quiet);
-            g.drawText (juce::String (db), (int) toX ((float) db) - 20, (int) bar.getBottom() + 2, 40, 13, juce::Justification::centred);
-        }
+            g.drawText (juce::String (db), (int) toX ((float) db) - 20, (int) bar.getBottom() + 3, 40, 13, juce::Justification::centred);
+        drawHandle (g, toX (limit), bar.getY() - 3.0f, bar.getBottom() + 3.0f, bar.getCentreY(), 18.0f);
+
         g.setColour (colours::text);
-        g.fillRect (toX (limit) - 1.0f, bar.getY() - 3.0f, 2.0f, bar.getHeight() + 6.0f);
-        g.drawText (pause ? "Pause: not learning" : "Music: learning", bar.withX (bar.getRight() + 8.0f).withWidth (textWidth), juce::Justification::centredLeft);
+        g.setFont (13.0f);
+        const auto header = getLocalBounds().withTrimmedLeft (margin).withTrimmedRight (14).withTrimmedTop (4).withHeight (18);
+        g.drawText ("Input level.  Pause threshold: " + juce::String (juce::roundToInt (limit)) + " dB", header, juce::Justification::centredLeft);
+        g.drawText (pause ? "Pause: not learning" : "Music: learning", header, juce::Justification::centredRight);
     }
 
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        setMouseCursor (isNear (e.position.x) ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+    }
     void mouseDown (const juce::MouseEvent& e) override
     {
-        drag.start (threshold);
-        mouseDrag (e);
+        if (isNear (e.position.x))
+            drag.start (threshold);
     }
     void mouseDrag (const juce::MouseEvent& e) override
     {
@@ -308,16 +347,28 @@ public:
         drag.move (lowest + (highest - lowest) * (e.position.x - bar.getX()) / bar.getWidth());
     }
     void mouseUp (const juce::MouseEvent&) override { drag.stop(); }
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (! isNear (e.position.x))
+            return;
+        drag.start (threshold);
+        drag.move (threshold.getDoubleClickReturnValue());
+        drag.stop();
+    }
 
 private:
     static constexpr float lowest = -60.0f, highest = 10.0f;
-    static constexpr int textWidth = 120;
-    juce::Rectangle<float> barArea() const { return getLocalBounds().withTrimmedLeft (12).withTrimmedRight (textWidth + 8).withTrimmedTop (3).withTrimmedBottom (17).toFloat(); }
+    static constexpr int margin = 42;  // like the picture below it
+    juce::Rectangle<float> barArea() const
+    {
+        return getLocalBounds().withTrimmedLeft (margin).withTrimmedRight (14).withTrimmedTop (28).withTrimmedBottom (20).toFloat();
+    }
     float toX (float db) const
     {
         const auto bar = barArea();
         return bar.getX() + bar.getWidth() * juce::jlimit (0.0f, 1.0f, (db - lowest) / (highest - lowest));
     }
+    bool isNear (float x) const { return std::abs (x - toX ((float) threshold.getValue())) <= 10.0f; }
 
     juce::Slider& threshold;
     SliderDrag drag;

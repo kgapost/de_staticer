@@ -4,6 +4,7 @@
 
 1. Outside the range of Low limit and High limit nothing changes, and inside it everything does.
 2. With Attack, the start of a note comes through untouched. Later the reduction is back.
+   Before the note nothing may change, or the static clicks in the gap.
 3. Freeze is a fixed EQ: it does not depend on the loudness, and a saved project keeps it.
 """
 import sys
@@ -66,11 +67,15 @@ def main():
     note = np.sin(2 * np.pi * 220 * t) + 0.5 * np.sign(np.sin(2 * np.pi * 330 * t))
     tune = 0.2 * note * np.exp(-(t % 0.5) * 8) * np.minimum(1, (t % 0.5) * 1000) + 0.01 * np.sin(2 * np.pi * 3111 * t)
     for rate, sound in ((SR, tune), (2 * SR, np.interp(np.arange(16 * SR) / 2 / SR, t, tune))):
-        change = run(plugin(attack_ms=30), sound, rate) - sound.astype(np.float32)
+        output = run(plugin(attack_ms=30), sound, rate)
+        change = output - sound.astype(np.float32)
+        early = output - run(plugin(), sound, rate)
         starts = [int(s * rate) for s in np.arange(4, 7.5, 0.5)]
-        during = max(level(change[s : s + int(0.029 * rate)]) for s in starts)
+        during = max(level(change[s + int(0.004 * rate) : s + int(0.029 * rate)]) for s in starts)
         later = min(level(change[s + int(0.06 * rate) : s + int(0.4 * rate)]) for s in starts)
-        check(f"2. Change in the first 29 ms / later, at {rate} Hz (dB)", f"{during:.0f} / {later:.0f}", during < later - 60)
+        before = max(level(early[s - int(0.02 * rate) : s]) for s in starts)
+        check(f"2. Difference from no Attack just before a note, at {rate} Hz (dB)", f"{before:.0f}", before < -150)
+        check(f"2. Change from 4 to 29 ms / later, at {rate} Hz (dB)", f"{during:.0f} / {later:.0f}", during < later - 60)
 
     half = len(x) // 2
     outputs = []

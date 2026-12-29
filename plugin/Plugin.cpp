@@ -120,6 +120,8 @@ public:
                 for (auto& gain : r.held)
                     out.writeFloat (gain);
             }
+        out.writeInt (windowWidth);
+        out.writeInt (windowHeight);
     }
     void setStateInformation (const void* data, int size) override
     {
@@ -134,8 +136,16 @@ public:
         *high = size >= 22 ? in.readFloat() : 20000.0f;
         *attack = size >= 26 ? in.readFloat() : 0.0f;
         *freeze = size >= 27 && in.readBool();
-        if (! freeze->get())
-            return;
+        if (freeze->get())
+            readFrozen (in);
+        if (in.getNumBytesRemaining() >= 8)
+        {
+            windowWidth = in.readInt();
+            windowHeight = in.readInt();
+        }
+    }
+    void readFrozen (juce::MemoryInputStream& in)
+    {
         const juce::ScopedLock noAudio (getCallbackLock());
         const bool complete = in.getNumBytesRemaining() >= 2 * (1 + 4 * Reduction::bins);
         for (auto& r : reductions)
@@ -174,6 +184,7 @@ public:
     juce::AudioParameterFloat* attack = nullptr;
     juce::AudioParameterBool* freeze = nullptr;
     std::atomic<bool> works { true };
+    std::atomic<int> windowWidth { 680 }, windowHeight { 578 };
 
     // For the window. The frozen reduction lives here too, so it survives a stop of the DAW.
     std::array<Reduction, 2> reductions;
@@ -316,36 +327,33 @@ class Editor final : public juce::AudioProcessorEditor, private juce::Timer
 public:
     explicit Editor (Plugin& p)
         : AudioProcessorEditor (p), plugin (p), bypassLink (*p.bypass, button), listenLink (*p.listen, listenButton),
-          freezeLink (*p.freeze, freezeButton), strengthLink (*p.strength, strengthKnob), mixLink (*p.mix, mixKnob),
-          attackLink (*p.attack, attackKnob), lowLink (*p.low, lowKnob), highLink (*p.high, highKnob),
-          pauseLink (*p.pause, pauseSlider), modeLink (*p.mode, modeBox)
+          freezeLink (*p.freeze, freezeButton), strengthLink (*p.strength, strength), mixLink (*p.mix, mix),
+          attackLink (*p.attack, attack), lowLink (*p.low, low), highLink (*p.high, high),
+          pauseLink (*p.pause, pause), modeLink (*p.mode, modeBox)
     {
         for (juce::Component* c : std::initializer_list<juce::Component*> { &button, &listenButton, &freezeButton, &modeBox,
-                                                                            &modeTitle, &picture, &pauseTitle, &pauseSlider, &meter, &message })
+                                                                            &modeTitle, &picture, &meter, &message })
             addAndMakeVisible (c);
-        const auto addKnob = [this] (juce::Slider& knob, juce::Label& title, const char* unit, double normal, const char* help)
+        const auto addSlider = [this] (juce::Slider& slider, juce::Label& title, const char* unit, double normal, const char* help)
         {
-            addAndMakeVisible (knob);
+            addAndMakeVisible (slider);
             addAndMakeVisible (title);
-            title.setJustificationType (juce::Justification::centred);
-            knob.setTextValueSuffix (unit);
-            knob.setDoubleClickReturnValue (true, normal);
-            knob.setTooltip (help);
+            slider.setTextValueSuffix (unit);
+            slider.setDoubleClickReturnValue (true, normal);
+            slider.setTooltip (help);
         };
-        addKnob (strengthKnob, strengthTitle, " %", 100.0, "Makes every correction weaker, in dB.");
-        addKnob (mixKnob, mixTitle, " %", 100.0, "Adds the original sound. 100 % is only the cleaned sound.");
-        addKnob (attackKnob, attackTitle, " ms", 0.0, "The start of every note passes without reduction for this long. 0 switches it off.");
-        addKnob (lowKnob, lowTitle, " Hz", 30.0, "Nothing is reduced below this frequency. You can also move the line in the picture.");
-        addKnob (highKnob, highTitle, " Hz", 20000.0, "Nothing is reduced above this frequency. You can also move the line in the picture.");
-        pauseSlider.setTextValueSuffix (" dB");
-        pauseSlider.setDoubleClickReturnValue (true, -30.0);
-        pauseSlider.setTooltip ("Sound this much quieter than the music is a pause. "
-                                "It is cleaned, but the plugin does not learn from it.");
+        addSlider (attack, attackTitle, " ms", 0.0, "The start of every note passes without reduction for this long. 0 switches it off.");
+        addSlider (strength, strengthTitle, " %", 100.0, "Makes every correction weaker, in dB.");
+        addSlider (mix, mixTitle, " %", 100.0, "Adds the original sound. 100 % is only the cleaned sound.");
+        pause.setDoubleClickReturnValue (true, -30.0);
         freezeButton.setClickingTogglesState (true);
         freezeButton.setColour (juce::TextButton::buttonOnColourId, colours::blue);
         freezeButton.setTooltip ("Keeps the average reduction of the last 3 seconds, until you switch it off.");
         message.setJustificationType (juce::Justification::centred);
-        setSize (680, 610);
+        const int width = plugin.windowWidth, height = plugin.windowHeight;  // resized() changes them
+        setResizable (true, true);
+        setResizeLimits (640, 440, 2400, 1600);
+        setSize (juce::jlimit (640, 2400, width), juce::jlimit (440, 1600, height));
         timerCallback();
         startTimerHz (30);
     }
@@ -355,6 +363,8 @@ public:
     }
     void resized() override
     {
+        plugin.windowWidth = getWidth();
+        plugin.windowHeight = getHeight();
         auto area = getLocalBounds().reduced (16);
         auto top = area.removeFromTop (32);
         button.setBounds (top.removeFromLeft (90));
@@ -364,22 +374,18 @@ public:
         modeTitle.setBounds (top.removeFromLeft (50));
         modeBox.setBounds (top);
         area.removeFromTop (10);
-        picture.setBounds (area.removeFromTop (300));
+        meter.setBounds (area.removeFromTop (72));
         area.removeFromTop (8);
         message.setBounds (area.removeFromBottom (24));
-        auto bottom = area.removeFromBottom (28);
-        pauseTitle.setBounds (bottom.removeFromLeft (120));
-        pauseSlider.setBounds (bottom);
-        meter.setBounds (area.removeFromBottom (42));
-        area.removeFromBottom (6);
-        const int width = area.getWidth() / 5;
-        for (auto& [title, knob] : std::initializer_list<std::pair<juce::Label*, juce::Slider*>> {
-                 { &lowTitle, &lowKnob }, { &highTitle, &highKnob }, { &attackTitle, &attackKnob },
-                 { &strengthTitle, &strengthKnob }, { &mixTitle, &mixKnob } })
+        auto sliders = area.removeFromBottom (3 * 30 + 6).withTrimmedBottom (6);
+        area.removeFromBottom (8);
+        picture.setBounds (area);  // gets all the space that is left
+        for (auto& [title, slider] : std::initializer_list<std::pair<juce::Label*, juce::Slider*>> {
+                 { &attackTitle, &attack }, { &strengthTitle, &strength }, { &mixTitle, &mix } })
         {
-            auto place = area.removeFromLeft (width);
-            title->setBounds (place.removeFromTop (20));
-            knob->setBounds (place);
+            auto row = sliders.removeFromTop (30);
+            title->setBounds (row.removeFromLeft (80));
+            slider->setBounds (row);
         }
     }
 
@@ -400,22 +406,21 @@ private:
     {
         ModeBox() { addItemList ({ "Normal: removes the most", "Gentle: protects the music" }, 1); }
     };
-    struct Knob final : juce::Slider
+    struct Slider final : juce::Slider
     {
-        Knob() : Slider (RotaryHorizontalVerticalDrag, TextBoxBelow) {}
+        Slider() : juce::Slider (LinearHorizontal, TextBoxRight) {}
     };
     Plugin& plugin;
     int light = 0;
     juce::ToggleButton button { "Bypass" }, listenButton { "Listen to removed" };
     juce::TextButton freezeButton { "Freeze" };
-    Knob strengthKnob, mixKnob, attackKnob, lowKnob, highKnob;
-    juce::Slider pauseSlider { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
-    ReductionPicture picture { plugin.reductions, lowKnob, highKnob };
-    PauseMeter meter { pauseSlider };
+    Slider attack, strength, mix;
+    Slider low, high, pause;  // never shown: they connect the lines in the pictures to the settings
+    ReductionPicture picture { plugin.reductions, low, high };
+    PauseMeter meter { pause };
     juce::TooltipWindow tooltips { this };
-    juce::Label pauseTitle { {}, "Pause threshold" }, strengthTitle { {}, "Strength" }, mixTitle { {}, "Mix" },
-                attackTitle { {}, "Attack" }, lowTitle { {}, "Low limit" }, highTitle { {}, "High limit" },
-                modeTitle { {}, "Mode" }, message;
+    juce::Label strengthTitle { {}, "Strength" }, mixTitle { {}, "Mix" },
+                attackTitle { {}, "Attack" }, modeTitle { {}, "Mode" }, message;
     ModeBox modeBox;
     juce::ButtonParameterAttachment bypassLink, listenLink, freezeLink;
     juce::SliderParameterAttachment strengthLink, mixLink, attackLink, lowLink, highLink, pauseLink;

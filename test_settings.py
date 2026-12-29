@@ -62,8 +62,9 @@ class TestSettings(unittest.TestCase):
         gate = clean.attack_gate(np.stack([x, 0 * x], axis=1), SR, 20)
         for start in (0.5, 1.0):
             i = int(start * SR)
-            np.testing.assert_array_equal(gate[i : i + SR // 50], 0)
-            np.testing.assert_array_equal(gate[i + SR // 25 : i + SR // 10], 1)
+            np.testing.assert_array_equal(gate[i - SR // 10 : i], 1)  # earlier, the static would click
+            np.testing.assert_array_equal(gate[i + SR // 250 : i + SR // 50], 0)
+            np.testing.assert_array_equal(gate[i + SR // 20 : i + SR // 10], 1)
         self.assertTrue(np.all((gate >= 0) & (gate <= 1)))
 
     def test_frozen_reduction_of_the_plugin(self):

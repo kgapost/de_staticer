@@ -149,7 +149,7 @@ def attack_gate(x, sr, attack):
     The start of every note passes without reduction for "attack" ms. The same as
     plugin/Transients.h: change both together.
     """
-    hold, ahead, rest = round(attack * sr / 1000), int(0.003 * sr), int(0.05 * sr)
+    hold, opening, rest = round(attack * sr / 1000), int(0.002 * sr), int(0.05 * sr)
     if hold <= 0:
         return np.ones(len(x))
     low_part, falling, follow = (1 - np.exp(-1 / (t * sr)) for t in (1 / (2 * np.pi * 3000), 0.02, 0.03))
@@ -171,14 +171,14 @@ def attack_gate(x, sr, attack):
         elif peak < 1.3 * usual or peak <= 0.001:
             armed = True
 
-    gate = np.ones(len(x) + ahead)  # it opens a little before the note, also before the file
-    opening, closing = 1 / (0.002 * sr), 1 / (0.01 * sr)
-    for number, start in enumerate(starts):
-        end = min(start + ahead + hold, len(gate))
-        gate[start:end] = np.maximum(0, gate[start - 1] - opening * np.arange(1, end - start + 1)) if start else 0
-        rise = np.minimum(1, gate[end - 1] + closing * np.arange(1, len(gate[end : end + rest]) + 1))
-        gate[end : end + len(rise)] = rise
-    return gate[ahead:]
+    gate = np.ones(len(x))
+    for start in starts:  # never before the note: the static would be heard alone, like a click
+        end = min(start + opening + hold, len(gate))
+        before = gate[start - 1] if start else 1
+        gate[start:end] = np.maximum(0, before - np.arange(1, end - start + 1) / opening)
+        rise = np.arange(1, len(gate[end : end + rest]) + 1) / (0.015 * sr)
+        gate[end : end + rest] = np.minimum(1, gate[end - 1] + rise)
+    return gate * gate * (3 - 2 * gate)  # round corners
 
 
 def clean_channel(x, sr, method, model=None, strength=1, pause_db=PAUSE_DB, low=30, high=20000,
