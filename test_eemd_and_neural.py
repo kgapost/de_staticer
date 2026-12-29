@@ -145,6 +145,16 @@ class TestNeural(unittest.TestCase):
         self.assertEqual(bands[-1][1], neural.BINS)
         self.assertTrue(all(a[1] == b[0] for a, b in zip(bands, bands[1:])))
 
+    def test_a_bigger_network_starts_the_same(self):
+        x = neural.to_spectrum(0.1 * torch.randn(1, SR, generator=torch.Generator().manual_seed(0)))
+        small = neural.load("gentler")
+        big = neural.grow(small, 32, 48)
+        self.assertGreater(sum(p.numel() for p in big.parameters()), 1.9 * sum(p.numel() for p in small.parameters()))
+        torch.testing.assert_close(big(x), small(x), atol=1e-5, rtol=1e-4)
+        # The new parts must be able to learn.
+        torch.mean(train.power(big(x) - 0.5 * x)).backward()
+        self.assertGreater(big.out.weight.grad[:, 24:32].abs().max(), 0)
+
     def test_hard_examples(self):
         for seed, make in [(s, m) for s in range(6000, 6004) for m in (make_hard_example, make_static_example)]:
             x, clean = make(seed, 4)

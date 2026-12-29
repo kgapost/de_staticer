@@ -243,13 +243,42 @@ class Elaborate(nn.Module):
 
 
 KINDS = ("elaborate", "live", "gentle", "gentler", "gentle_live", "gentler_live")
-LIVE_KINDS = ("live", "gentle_live", "gentler_live")  # these follow the loudness, like the plugin
+LIVE_KINDS = ("live", "gentle_live", "gentler_live", "gentler_live_v2", "bigger_gentler_live")  # these follow the loudness, like the plugin
 
 
 def load(kind):
-    model = Elaborate()
-    model.load_state_dict(torch.load(MODELS / f"{kind}.pt", weights_only=True, map_location="cpu"))
+    weights = torch.load(MODELS / f"{kind}.pt", weights_only=True, map_location="cpu")
+    model = Elaborate(len(weights["before.0.bias"]), len(weights["memory1.bias_ih_l0"]) // 3)
+    model.load_state_dict(weights)
     return model.eval()
+
+
+def grow(small, size, memory):
+    """A bigger network that does exactly the same at first, to continue the training with.
+
+    What is new listens to everything, but nothing old listens to it yet.
+    """
+    def places(old, new, blocks=1):  # where the old numbers go, if there are several blocks of them
+        return torch.cat([torch.arange(old) + i * new for i in range(blocks)])
+
+    s, m = small.memory1.input_size, small.memory1.hidden_size
+    if size < s or memory < m:
+        raise ValueError("The new network must not be smaller")
+    big = Elaborate(size, memory)
+    channels = {5: torch.arange(5), 4: torch.arange(4), s: places(s, size), m: places(m, memory),
+                3 * m: places(m, memory, 3), s + m: torch.cat([places(s, size), size + places(m, memory)])}
+    if len(channels) < 6:
+        raise ValueError("The sizes of the old network are ambiguous")
+    old = small.state_dict()
+    with torch.no_grad():
+        for name, v in big.named_parameters():
+            rows = channels[old[name].shape[0]]
+            if v.dim() == 1:
+                v[rows] = old[name]
+            else:
+                v[rows] = 0
+                v[rows[:, None], channels[old[name].shape[1]]] = old[name]
+    return big
 
 
 def music_power(x, pause_db=PAUSE_DB):

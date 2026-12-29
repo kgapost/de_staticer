@@ -364,6 +364,30 @@ python train.py gentler --minutes 50
 
 These trainings now work up to 20 kHz and need up to 14 GB of memory on the graphics card. The saved networks had their first rounds at 9 kHz, and the gentle one started from the elaborate network as it was before the harder audio, so a new training will not give exactly the same numbers. Without `--start`, `elaborate` starts from zero. Each training **replaces** the saved network in `models/`. To keep the old one, add `--out other_folder/name.pt`. The saved networks are fully trained. These times are for a fast graphics card, which `train.py` uses by itself. Without one, the elaborate network needs many hours for the same result.
 
+**Train with real songs** (started, no results yet)
+
+`bigger_gentler` has twice as many numbers (49,796). It starts as an exact copy of `gentler` in a bigger body (`grow` in `neural.py`). A third of its training clips come from real songs, given as pairs: the same take with and without static. The other two thirds are the artificial sets `live`, `hard` and `static`, like before.
+
+`gentler_v2` and `gentler_live_v2` have the present size, start from `gentler` and `gentler_live`, and learn from the same mix. They show whether the real songs or the size help.
+
+Why this is needed: on 6 real songs that are kept out of the training, the present networks make the difference from the clean version bigger on average. Lower is better:
+
+| | Real songs with static | The same songs, clean |
+|---|---|---|
+| Do nothing | -12.6 dB | no change |
+| `elaborate` | -5.9 dB | -6.3 dB |
+| `gentle` | -10.7 dB | -18.3 dB |
+| `gentler` | -11.6 dB | -24.3 dB |
+| `live` | -6.3 dB | -6.5 dB |
+| `gentle_live` | -10.3 dB | -16.2 dB |
+| `gentler_live` | -11.4 dB | -24.9 dB |
+
+1. Put the songs in `real_audio/clean/` and `real_audio/dirty/`, with the same file names. Git ignores this folder. `real_audio.py` explains what the files must be like.
+2. `python real_audio.py --louder -0.71` (in these songs, all dirty files are 0.71 dB quieter) checks them, and keeps about 20% of the songs away from the training to judge the result.
+3. `python train.py bigger_gentler --minutes 120`, then `gentler_v2` and `gentler_live_v2` with 90 minutes each, one after the other. `bigger_gentler_live` only makes sense if `bigger_gentler` is clearly better. This needs about 20 GB of memory on the graphics card.
+
+Why not bigger still: in the plugin, one channel of the present networks takes 14% of a processor core. This size takes 28%, and 48 channels with a memory of 64 would take 55%, so stereo would be too slow (Intel Xeon Silver 4216). The plugin cannot load the bigger size yet: the sizes in `Network.h` are fixed.
+
 **4. Compare everything and write the table in this README**
 
 ```

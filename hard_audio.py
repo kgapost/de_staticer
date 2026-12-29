@@ -133,12 +133,15 @@ def band(kind, subtle, rng):
 
 
 def add_static(clean, notes, items, rng):
-    """Add static to clean music. items is a list of (kind, subtle)."""
+    """Add static to clean music. items is a list of (kind, subtle).
+
+    For real recordings the notes are not known (None). Then every tone can be anywhere.
+    """
     x = apply_resonances(clean, [band(kind, subtle, rng) for kind, subtle in items if "band" in kind], SR)
     for kind, subtle in items:
         if "band" not in kind:
             if kind == "tone":
-                wave = static_tones(clean, notes, rng, anywhere=rng.random() < 0.6)
+                wave = static_tones(clean, notes, rng, anywhere=rng.random() < 0.6 or notes is None)
             else:
                 wave = noise_band(clean, rng, rng.random() < 0.4)
             x = x + wave * (10 ** (-rng.uniform(12, 28) / 20) if subtle else 1)

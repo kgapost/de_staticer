@@ -8,11 +8,15 @@
     python train.py static-data              make long training audio with noise, bands and subtle static
     python train.py gentle --minutes 40      train the network that protects the music
     python train.py gentler --minutes 50     train the one that avoids every change above 1 dB
+    python train.py bigger_gentler --minutes 120   twice as many numbers, also with real songs (real_audio.py)
+    python train.py bigger_gentler_live --minutes 120
+    python train.py gentler_v2 --minutes 90       gentler, trained on with real songs (also gentler_live_v2)
     python train.py gentler_live --minutes 70   the same for the plugin (gentle_live: gentle for the plugin)
 """
 import argparse
 import os
 import time
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -43,6 +47,8 @@ class Recipe:
     protect: float = 0.0  # how much damage to the music is punished, but not static that is left
     strict: float = 0.0  # how much every change of the music above STRICT_DB is punished
     batch: int = BATCH
+    size: int = 24  # channels of the network
+    memory: int = 32  # numbers that it remembers for every frequency, twice
 
 
 RECIPES = {
@@ -55,6 +61,14 @@ RECIPES = {
                       protect=0.6, strict=2),
     "gentler_live": Recipe(("live", "hard", "static", "static"), 18, "gentle_live", 1e-3, switch=0.5, clean_share=0.2,
                            protect=0.6, strict=2, batch=2),
+    "bigger_gentler": Recipe(("live", "hard", "static", "static", "real", "real"), 12, "gentler", 1e-3, switch=0.25,
+                             clean_share=0.2, protect=0.6, strict=2, size=32, memory=48),
+    "bigger_gentler_live": Recipe(("live", "hard", "static", "static", "real", "real"), 18, "bigger_gentler", 1e-3,
+                                  switch=0.5, clean_share=0.2, protect=0.6, strict=2, batch=2, size=32, memory=48),
+    "gentler_v2": Recipe(("live", "hard", "static", "static", "real", "real"), 12, "gentler", 1e-3, switch=0.25,
+                         clean_share=0.2, protect=0.6, strict=2),
+    "gentler_live_v2": Recipe(("live", "hard", "static", "static", "real", "real"), 18, "gentler_live", 1e-3,
+                              switch=0.5, clean_share=0.2, protect=0.6, strict=2, batch=2),
 }
 STRICT_DB = 0.7  # a little below the goal of 1 dB
 
@@ -87,6 +101,31 @@ def make_data(name):
             if i % 100 == 99:
                 print(f"{i + 1}/{total} examples, {time.time() - start:.0f} s", flush=True)
     out.flush()
+
+
+def load_songs(shortest):
+    """The songs of real_audio.py: {"train": [...], "check": [...]}, each (static or clean, samples).
+
+    There are 4 versions with artificial static (MADE). The one with the real static is in the
+    list 4 times, so both kinds are used equally often.
+    """
+    songs = {part: [np.load(p, mmap_mode="r") for p in sorted((DATA / "real" / part).glob("*.npy"))
+                    for _ in range(4 if p.stem.endswith("_real") else 1)]
+             for part in ("train", "check")}
+    songs = {part: [s for s in some if s.shape[1] >= shortest] for part, some in songs.items()}
+    if not all(songs.values()):
+        raise SystemExit("There are not enough real songs. Run: python real_audio.py")
+    return songs
+
+
+def song_piece(songs, size, rng):
+    """A random part of a random song. Often its static gets louder or quieter."""
+    song = songs[rng.integers(len(songs))]
+    start = rng.integers(song.shape[1] - size + 1)
+    x, clean = np.array(song[:, start : start + size])
+    if rng.random() < 0.5:
+        x = clean + rng.uniform(0.2, 1.5) * (x - clean)
+    return np.stack([x, clean]) * min(1, 0.9 / max(abs(x).max(), abs(clean).max(), 1e-9))
 
 
 def power(s):
@@ -134,21 +173,31 @@ def too_much(y, clean, x, limit=STRICT_DB):
 def train(kind, minutes, recipe, threads=4, device=None, out=None):
     import torch
 
-    from neural import LIVE_KINDS, Elaborate, MODELS, follow_loudness, load, to_spectrum
+    from neural import LIVE_KINDS, Elaborate, MODELS, follow_loudness, grow, load, to_spectrum
 
     torch.set_num_threads(threads)
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     torch.manual_seed(0)
     rng = np.random.default_rng(0)
-    data = {name: np.load(DATA / f"{name}.npy", mmap_mode="r") for name in recipe.data}
-    model = (load(recipe.start).train() if recipe.start else Elaborate()).to(device)
+    data = {name: np.load(DATA / f"{name}.npy", mmap_mode="r") for name in recipe.data if name != "real"}
     length = int(recipe.clip * audio.SR)
+    songs = load_songs(length) if "real" in recipe.data else None
+    model = load(recipe.start) if recipe.start else Elaborate(recipe.size, recipe.memory)
+    if (model.memory1.input_size, model.memory1.hidden_size) != (recipe.size, recipe.memory):
+        model = grow(model, recipe.size, recipe.memory)
+    model = model.train().to(device)
     print(kind, sum(p.numel() for p in model.parameters()), "parameters on", device, recipe, flush=True)
     optimizer = torch.optim.AdamW(model.parameters(), recipe.rate, weight_decay=1e-4)
 
+    used = Counter()  # how many pieces came from every set
+
     def piece(size, rng, checking):
         """A random part of a random example."""
-        name = rng.choice([n for n in recipe.data if data[n].shape[2] >= size])
+        name = rng.choice([n for n in recipe.data if n == "real" or data[n].shape[2] >= size])
+        if not checking:
+            used[str(name)] += 1
+        if name == "real":
+            return torch.from_numpy(song_piece(songs["check" if checking else "train"], size, rng)).to(device)
         examples = SETS[name][1]
         row = rng.integers(examples, examples + CHECKS) if checking else rng.integers(examples)
         start = rng.integers(data[name].shape[2] - size + 1)
@@ -195,7 +244,7 @@ def train(kind, minutes, recipe, threads=4, device=None, out=None):
         model.eval()
         with torch.inference_mode():
             same = np.random.default_rng(1)
-            values = [loss_of(*batch(same, True)).item() for _ in range(CHECKS * len(data) // recipe.batch)]
+            values = [loss_of(*batch(same, True)).item() for _ in range(CHECKS * len(set(recipe.data)) // recipe.batch)]
         model.train()
         return float(np.mean(values))
 
@@ -207,7 +256,7 @@ def train(kind, minutes, recipe, threads=4, device=None, out=None):
         done = (time.time() - start) / (60 * minutes)
         if done >= 1 or time.time() - last_check > 60 * minutes / 15:
             value, last_check = check(), time.time()
-            print(f"{(time.time() - start) / 60:5.1f} min, step {step}: {value:.5f}", flush=True)
+            print(f"{(time.time() - start) / 60:5.1f} min, step {step}: {value:.5f} {dict(used)}", flush=True)
             if value < best:
                 best = value
                 torch.save({k: v.cpu() for k, v in model.state_dict().items()}, out)
@@ -224,7 +273,7 @@ def train(kind, minutes, recipe, threads=4, device=None, out=None):
             skipped += 1
             print(f"step {step}: invalid, skipped ({skipped} so far), loss {loss.item()}", flush=True)
         step += 1
-    print(f"best: {best:.5f}", flush=True)
+    print(f"best: {best:.5f}. Pieces from every set: {dict(used)}", flush=True)
 
 
 if __name__ == "__main__":
@@ -236,12 +285,13 @@ if __name__ == "__main__":
     parser.add_argument("--device", help="cuda or cpu (default: cuda if there is one)")
     parser.add_argument("--out", help="where to save the network (default: models/)")
     recipe = parser.add_argument_group("changes to the recipe (see Recipe in this file)")
-    recipe.add_argument("--data", nargs="+", choices=SETS)
+    recipe.add_argument("--data", nargs="+", choices=[*SETS, "real"])
     recipe.add_argument("--clip", type=float)
     recipe.add_argument("--start", choices=RECIPES)
     for name in ("--rate", "--switch", "--clean-share", "--harm", "--protect", "--strict"):
         recipe.add_argument(name, type=float)
-    recipe.add_argument("--batch", type=int)
+    for name in ("--batch", "--size", "--memory"):
+        recipe.add_argument(name, type=int)
     args = parser.parse_args()
     if args.what.endswith("data"):
         make_data({"data": "audio", "live-data": "live", "hard-data": "hard", "static-data": "static"}[args.what])

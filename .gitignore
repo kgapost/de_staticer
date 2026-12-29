@@ -2,6 +2,7 @@
 test_audio/
 results/
 training_audio/
+real_audio/
 __pycache__/
 .venv/
 plugin/build/
