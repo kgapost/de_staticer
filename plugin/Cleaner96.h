@@ -17,6 +17,9 @@ public:
     void process (float* samples, int count);
     void setStrength (float s) { cleaner.setStrength (s); }
     void setPause (float db) { cleaner.setPause (db); }
+    void setRange (float from, float to) { cleaner.setRange (from, to); }
+    void setFreeze (bool f) { cleaner.setFreeze (f); }
+    void setReduction (Reduction* r, bool report) { cleaner.setReduction (r, report); }
 
 private:
     using History = std::array<float, 2 * taps>;  // everything twice, so it can be read in one go

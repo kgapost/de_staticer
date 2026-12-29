@@ -1,0 +1,108 @@
+"""Check the settings that clean.py shares with the plugin, and the job runner for Reaper.
+
+    python -m unittest test_settings
+"""
+import base64
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+import clean
+import plugin_settings
+from wav import read_channels, write_wav
+
+SR = clean.SR
+
+
+def tone(freq, seconds=3.0, loud=0.1):
+    return loud * np.sin(2 * np.pi * freq * np.arange(int(seconds * SR)) / SR)
+
+
+def level(x):
+    return 20 * np.log10(np.sqrt(np.mean(x[SR // 2 : -SR // 2] ** 2)) + 1e-12)
+
+
+def plugin_state(gains, freeze=True, mode=1):
+    """What getStateInformation() in plugin/Plugin.cpp writes, somewhere in the data of a DAW."""
+    state = plugin_settings.SETTINGS.pack(False, 100, 80, mode, -30, 200, 8000, 10, freeze)
+    for channel in gains:
+        state += struct.pack("<?", True) + np.asarray(channel, "<f4").tobytes()
+    return b"\x01\x00some header\x00\x01" + state + b"\x00the end"
+
+
+class TestSettings(unittest.TestCase):
+    def test_limits(self):
+        x, y = tone(100) + tone(1000) + tone(10000), np.zeros(3 * SR)  # y: everything was removed
+        np.testing.assert_array_equal(clean.soften(x, y, 1), y)
+        result = clean.soften(x, y, 1, 400, 4000)
+        self.assertLess(level(result - tone(100) - tone(10000)), -80)
+        half = clean.soften(x, 0.1 * x, 0.5, 400, 4000)  # half of -20 dB, but only in the middle
+        self.assertLess(level(half - tone(100) - tone(10000) - 10**-0.5 * tone(1000)), -80)
+
+    def test_freeze_is_a_fixed_eq(self):
+        x = tone(1000) + tone(3000)
+        y = tone(1000) + 0.1 * tone(3000)
+        curve = clean.typical_reduction(x, y)
+        self.assertAlmostEqual(curve[128], 20, delta=1)  # 3000 Hz
+        self.assertLess(curve[43], 0.5)  # 1000 Hz
+        self.assertLess(level(clean.fixed_eq(x, curve, 1, 30, 20000) - y), -45)
+        np.testing.assert_allclose(clean.fixed_eq(x, curve, 0, 30, 20000), x, atol=1e-9)
+
+    def test_attack(self):
+        x = np.random.default_rng(0).standard_normal(2 * SR) * 0.1
+        for start in (0.5, 1.0, 1.5):  # notes that fade away
+            i = int(start * SR)
+            x[i - SR // 2 : i] *= np.exp(-np.arange(SR // 2) / SR * 15)
+        np.testing.assert_array_equal(clean.attack_gate(x[:, None], SR, 0), 1)
+        gate = clean.attack_gate(np.stack([x, 0 * x], axis=1), SR, 20)
+        for start in (0.5, 1.0):
+            i = int(start * SR)
+            np.testing.assert_array_equal(gate[i - SR // 10 : i], 1)  # earlier, the static would click
+            np.testing.assert_array_equal(gate[i + SR // 250 : i + SR // 50], 0)
+            np.testing.assert_array_equal(gate[i + SR // 20 : i + SR // 10], 1)
+        self.assertTrue(np.all((gate >= 0) & (gate <= 1)))
+
+    def test_frozen_reduction_of_the_plugin(self):
+        gains = np.ones((2, 848))
+        gains[0, 128], gains[1, 200] = 0.1, 0.5
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "state"
+            for data in (plugin_state(gains), plugin_state(gains, mode=2), base64.b64encode(plugin_state(gains))):
+                path.write_bytes(data)
+                left, right = plugin_settings.frozen_reduction(path)
+                self.assertAlmostEqual(left[128], 20, places=4)
+                self.assertAlmostEqual(right[200], 6.02, places=2)
+                self.assertAlmostEqual(np.sum(left) + np.sum(right), 26.02, places=2)
+            path.write_bytes(plugin_state(gains, freeze=False))
+            with self.assertRaisesRegex(ValueError, "no frozen reduction"):
+                plugin_settings.frozen_reduction(path)
+
+    def test_job_of_reaper(self):
+        """A good file, a missing file and a wrong setting. Names can have any characters."""
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            source = folder / "Gitarre ü, 1.wav"
+            write_wav(source, np.stack([tone(440, 1), tone(550, 1)], axis=1), SR)
+            target, removed = folder / "new" / "ö.wav", folder / "new" / "ö removed.wav"
+            options = ["--method", "still_peaks", "--mix", "50", "--pause=-40", "--low", "200", "--attack", "5"]
+            lines = [[source, target, removed, *options], [folder / "no.wav", folder / "a.wav", "", *options],
+                     [source, folder / "b.wav", "", *options, "--high", "100"]]
+            job = folder / "job.txt"
+            job.write_text("\n".join("\t".join(map(str, line)) for line in lines) + "\n", encoding="utf-8")
+            subprocess.run([sys.executable, clean.HERE / "reaper" / "run_job.py", job], check=True, capture_output=True)
+            status = (folder / "job.txt.status").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(status[0], "ok")
+            self.assertRegex(status[1], "^error FileNotFoundError")
+            self.assertRegex(status[2], "^error .*--low and --high")
+            total = read_channels(target)[0] + read_channels(removed)[0]
+            np.testing.assert_allclose(total, read_channels(source)[0], atol=1e-6)
+            self.assertEqual(sorted(p.name for p in folder.glob("**/*.wav")), sorted([source.name, target.name, removed.name]))
+
+
+if __name__ == "__main__":
+    unittest.main()

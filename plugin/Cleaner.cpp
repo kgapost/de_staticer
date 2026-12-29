@@ -11,6 +11,12 @@ constexpr int shortestPause = 12;         // blocks: 0.25 seconds
 constexpr double loudnessBlocks = 280.0;  // the loudness is measured over about 6 seconds
 constexpr float trainedLoudness = 0.1f;
 constexpr int networkTime = Cleaner::hop * 7 / 8;  // the rest is for the way back to audio
+
+// How much quieter a frequency got. The small number leaves out what is too quiet to be heard.
+float decibels (std::complex<float> before, std::complex<float> after)
+{
+    return std::max (0.0f, 10.0f * std::log10 ((std::norm (before) + 1e-4f) / (std::norm (after) + 1e-4f)));
+}
 }
 
 Cleaner::Cleaner (const float* weights)
@@ -23,6 +29,7 @@ Cleaner::Cleaner (const float* weights)
         twiddle[(size_t) i] = { (float) std::cos (2.0 * pi * i / window), (float) -std::sin (2.0 * pi * i / window) };
     for (int s = 0; s < Network::numSteps; ++s)
         costTotal += Network::costOf (s);
+    std::fill (part, part + Network::bins, 1.0f);
     reset();
 }
 
@@ -45,6 +52,16 @@ void Cleaner::setPause (float db)
     if (db != pauseDb)
         quietPart = std::pow (10.0, db / 10.0);
     pauseDb = db;
+}
+
+void Cleaner::setRange (float low, float high)
+{
+    if (low == lowest && high == highest)
+        return;
+    lowest = low;
+    highest = high;
+    for (int b = 0; b < Network::bins; ++b)
+        part[b] = partInRange ((float) (b * rate) / window, low, high);
 }
 
 void Cleaner::process (float* samples, int count)
@@ -102,6 +119,8 @@ void Cleaner::updateVolume()
     for (int i = hop; i < window; ++i)
         now += (double) input[(size_t) i] * input[(size_t) i];
     now /= hop;
+    if (reduction != nullptr && reports)
+        reduction->level = (float) (10.0 * std::log10 (std::max (now, silence) / std::max (powerBlocks > 0 ? power : now, silence)));
     if (fixedVolume > 0.0f)
     {
         volume = fixedVolume;
@@ -139,6 +158,8 @@ void Cleaner::startBlock()
     }
     // In complete silence there is nothing to do, and the network keeps what it knows.
     silent = newest * newest < silence;
+    if (silent && reduction != nullptr && reports)
+        reduction->level = -100.0f;
     if (! silent)
     {
         updateVolume();
@@ -156,21 +177,58 @@ void Cleaner::startBlock()
     std::copy (input.begin() + hop, input.end(), input.begin());
 }
 
+// Takes what the network wants, and applies Strength, the range and Freeze to it.
+void Cleaner::correct()
+{
+    const bool report = reduction != nullptr && reports;
+    if (report && quietBlocks == 0)
+    {
+        for (int b = 0; b < Network::bins; ++b)
+        {
+            reduction->learn (b, decibels (volume * spectrum[(size_t) b], { re[b], im[b] }));
+        }
+        reduction->learnt();
+    }
+    if (report && frozen && ! reduction->holding && reduction->heard >= Reduction::neededBlocks)
+        reduction->hold();
+    const bool held = frozen && reduction != nullptr && reduction->holding;
+    auto* row = report ? reduction->row[reduction->written % Reduction::rows] : nullptr;
+
+    for (int b = 0; b < Network::bins; ++b)
+    {
+        const std::complex<float> before = volume * spectrum[(size_t) b], after (re[b], im[b]);
+        const float amount = strength * part[b];
+        auto result = after;
+        float gain = 1.0f;
+        if (held)
+        {
+            gain = std::pow (reduction->held[b].load (std::memory_order_relaxed), amount);
+            result = before * gain;
+        }
+        else if (amount <= 0.0f)
+            result = before;
+        else if (amount < 1.0f)
+        {
+            const float ratio = (std::abs (after) + 1e-9f) / (std::abs (before) + 1e-9f);
+            result = before * std::polar (std::pow (ratio, amount), amount * std::arg (after * std::conj (before)));
+        }
+        re[b] = result.real();
+        im[b] = result.imag();
+        if (row != nullptr)
+        {
+            row[b].store (held ? -20.0f * std::log10 (gain) : decibels (before, result), std::memory_order_relaxed);
+        }
+    }
+    if (report)
+        ++reduction->written;
+}
+
 void Cleaner::finishBlock()
 {
     if (! silent)
     {
         network.end (re, im);
-        if (strength < 1.0f)
-            for (int b = 0; b < Network::bins; ++b)
-            {
-                const std::complex<float> before = volume * spectrum[(size_t) b], after (re[b], im[b]);
-                const float ratio = (std::abs (after) + 1e-9f) / (std::abs (before) + 1e-9f);
-                const auto part = before * std::polar (std::pow (ratio, strength),
-                                                       strength * std::arg (after * std::conj (before)));
-                re[b] = part.real();
-                im[b] = part.imag();
-            }
+        correct();
         for (int b = 0; b < Network::bins; ++b)
         {
             const std::complex<float> v (re[b] / volume, b == 0 ? 0.0f : im[b] / volume);
