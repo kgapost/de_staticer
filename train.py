@@ -6,7 +6,8 @@
     python train.py live --minutes 45        train the network for the plugin
     python train.py hard-data                make long training audio with difficult static
     python train.py static-data              make long training audio with noise, bands and subtle static
-    python train.py gentle --minutes 40      train the network that protects the music most
+    python train.py gentle --minutes 40      train the network that protects the music
+    python train.py gentler --minutes 50     train the one that avoids every change above 1 dB
 """
 import argparse
 import os
@@ -39,6 +40,7 @@ class Recipe:
     clean_share: float = 0.0  # share of the clips that get clean music, with nothing to repair
     harm: float = 0.05  # how much every difference from the clean music is punished
     protect: float = 0.0  # how much damage to the music is punished, but not static that is left
+    strict: float = 0.0  # how much every change of the music above STRICT_DB is punished
     batch: int = BATCH
 
 
@@ -48,7 +50,10 @@ RECIPES = {
     "gentle": Recipe(("live", "hard"), 12, "elaborate", 1e-3, switch=0.25, clean_share=0.2, protect=0.6),
     "gentle_live": Recipe(("live", "hard", "static", "static"), 18, "gentle", 1e-3, switch=0.5, clean_share=0.2,
                           protect=0.6, batch=2),
+    "gentler": Recipe(("live", "hard", "static", "static"), 12, "gentle", 1e-3, switch=0.25, clean_share=0.2,
+                      protect=0.6, strict=2),
 }
+STRICT_DB = 0.7  # a little below the goal of 1 dB
 
 
 def make_example(job):
@@ -95,6 +100,32 @@ def damage(y, clean, x):
     static = x - clean
     left = ((y - clean) * static.conj()).real / (power(static) + 1e-12)
     return y - clean - left.clamp(0, 1) * static
+
+
+def third_octaves(bins, hz):
+    """(first, end) of the bins in every third of an octave. The lowest bands are a little wider."""
+    edges = [1]
+    while edges[-1] < bins:
+        edges.append(min(bins, max(edges[-1] + 2, round(edges[-1] * 2 ** (1 / 3)))))
+    return [(a, b) for a, b in zip(edges[:-1], edges[1:]) if a * hz >= 40]
+
+
+def too_much(y, clean, x, limit=STRICT_DB):
+    """By how many dB the music changed more than the limit, for every moment and third of an octave.
+
+    Static that is left over does not count. Music 50 dB below the loudest is left out (0).
+    """
+    import torch
+    from neural import BINS, SR, WINDOW
+
+    after = power(clean + damage(y, clean, x))
+    before = power(clean)
+    bands = third_octaves(BINS, SR / WINDOW)
+    a, b = (torch.stack([s[..., i:j].sum(-1) for i, j in bands], -1) for s in (before, after))
+    heard = a > 1e-5 * a.amax((1, 2), keepdim=True)
+    a = a + 1e-12
+    change = 10 * torch.log10(b / a + 1e-3)  # at most 30 dB down, so no single moment decides everything
+    return torch.relu(change.abs() - limit) * heard
 
 
 def train(kind, minutes, recipe, threads=4, device=None, out=None):
@@ -153,6 +184,8 @@ def train(kind, minutes, recipe, threads=4, device=None, out=None):
         music = power(clean).sum((1, 2)) + small
         for weight, wrong in ((recipe.harm, y - clean), (recipe.protect, damage(y, clean, x))):
             loss = loss + weight * torch.mean((power(wrong).sum((1, 2)) / music + small) ** 0.5)
+        if recipe.strict:
+            loss = loss + recipe.strict * torch.mean(too_much(y, clean, x))
         return loss
 
     def check():
@@ -203,7 +236,7 @@ if __name__ == "__main__":
     recipe.add_argument("--data", nargs="+", choices=SETS)
     recipe.add_argument("--clip", type=float)
     recipe.add_argument("--start", choices=RECIPES)
-    for name in ("--rate", "--switch", "--clean-share", "--harm", "--protect"):
+    for name in ("--rate", "--switch", "--clean-share", "--harm", "--protect", "--strict"):
         recipe.add_argument(name, type=float)
     recipe.add_argument("--batch", type=int)
     args = parser.parse_args()

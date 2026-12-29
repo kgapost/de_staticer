@@ -36,6 +36,7 @@ Averages over 24 test files with a problem. "Harm to clean music" comes from 6 m
 | Elaborate neural network | 65 | 1.4 | -23.1 | -41.3 | 2.01 s | Yes, about 43 ms delay |
 | Still peaks, then the elaborate network | 72 | 0.8 | -23.7 | -36.4 | 4.20 s | Partly, like still peaks, plus the delay of the network |
 | Still peaks, then the gentle network | 60 | 0.4 | -23.9 | -56.1 | 4.23 s | Partly, like still peaks, plus the delay of the network |
+| Gentler neural network | 35 | 0.4 | -20.8 | -68.2 | 1.77 s | Yes, about 43 ms delay |
 
 Static removed (%) / error (dB) for each kind of problem:
 
@@ -49,6 +50,7 @@ Static removed (%) / error (dB) for each kind of problem:
 | Elaborate neural network | 65 / -29.9 | 66 / -27.9 | 57 / -15.8 | 71 / -18.9 |
 | Still peaks, then the elaborate network | 77 / -31.2 | 69 / -26.1 | 59 / -17.3 | 83 / -20.1 |
 | Still peaks, then the gentle network | 72 / -37.3 | 62 / -27.1 | 31 / -12.9 | 74 / -18.5 |
+| Gentler neural network | 44 / -29.1 | 39 / -26.9 | 13 / -10.9 | 43 / -16.1 |
 <!-- results:end -->
 
 How to read the table:
@@ -77,7 +79,7 @@ How to read the table:
 
 **Method 1, still peaks**
 
-- It ends up closer to the clean audio than doing nothing, and it hardly touches clean music. No other method is as gentle.
+- It ends up closer to the clean audio than doing nothing, and it hardly touches clean music. On average no other method is as gentle, but its rare mistakes are large.
 - It is best at constant tones, because it can subtract them without cutting the notes. It is weaker at tones that follow the loudness, and weakest at resonances.
 - It is careful: when it is not sure, it does nothing. So it misses about half of the static.
 - One long note is a trap. All its harmonics are "always there" too. The method now checks first if the notes really move.
@@ -91,6 +93,17 @@ How to read the table:
 - What we reward in training matters a lot. The first recipe hardly noticed small changes of loud music. Now every change of the music is punished a little (`--harm 0.05` in `train.py`). On the 30 other pieces, with about equal training time, harm to clean music fell from -22.5 to -37.1 dB, and the static removed from 70 to 64%. Longer training won that back.
 - **The gentle network** protects the music much better. Its training punishes damage to the music, but hardly punishes static that is left over (`damage` in `train.py`). It removes less static (60 instead of 72%), but harm to clean music falls from -36.4 to -56.1 dB, and the error is the lowest of all methods. It is careful with resonances and removes only a third of them.
 - The strength of this protection (`--protect`) decides the balance. After 12 minutes of training, on the 30 other pieces, 0.2 removed 73%, 0.6 removed 67% and 2 removed 63%. We chose 0.6. Mixing half of the original back in is much worse: 29% removed, with more damage to the music.
+- **The gentler network** continues from the gentle one. Its training also punishes every change of the music above 0.7 dB, in every third of an octave (`too_much` in `train.py`), so the goal is to stay below 1 dB. It almost always does, but this is not a guarantee. On the test files, for music up to 50 dB below the loudest:
+
+  | Method | Changed by more than 1 dB, clean music | Changed by more than 1 dB, with static | Largest change, clean / with static |
+  |---|---|---|---|
+  | Still peaks | 0.89% of moments | 1.67% | 16.5 / 26.5 dB |
+  | `combined` | 2.35% | 3.75% | 16.6 / 19.8 dB |
+  | `gentle` | 1.14% | 1.98% | 16.5 / 25.7 dB |
+  | `gentler` | 0.00% | 0.20% | 0.4 / 12.7 dB |
+
+- The gentler network runs without method 1, because method 1 breaks the 1 dB goal by itself. On 24 validation pieces, method 1 first gave 60 instead of 36% removed, but 1.20 instead of 0.17% of moments changed by more than 1 dB.
+- A real guarantee needs a hard limit on the output, and that removes almost nothing: with 1 dB, the gentle network fell from 49 to 5% removed. A whine 10 dB louder than the music cannot go away with a change of 1 dB.
 - Longer and harder training audio (`hard_audio.py`) made the networks more robust, mostly for kinds of static that are not in the test files above. On those test files, `combined` now removes a little less than before (72 instead of 76%), with about the same harm to clean music and a slightly better error.
 - The networks remove many tones and resonances at once. With 1, 2, 4 and 8 of them in one file, `combined` removed 76, 78, 81 and 83% (12 files each).
 - Applying a network twice is not worth it. `combined` went from 81 to 83% removed, but the error got worse (-25.9 to -24.5 dB), and so did harm to clean music (-35.1 to -30.9 dB).
@@ -342,6 +355,7 @@ python train.py elaborate --minutes 40 --start elaborate --rate 0.001 --data aud
 python train.py elaborate --minutes 60 --start elaborate --rate 0.001 --data audio live hard static static --clip 12 --batch 2 --switch 0.25 --clean-share 0.1 --protect 0.1
 python train.py gentle --minutes 40
 python train.py gentle --minutes 60 --start gentle --data live hard static static
+python train.py gentler --minutes 50
 ```
 
 These trainings now work up to 20 kHz and need up to 14 GB of memory on the graphics card. The saved networks had their first rounds at 9 kHz, and the gentle one started from the elaborate network as it was before the harder audio, so a new training will not give exactly the same numbers. Without `--start`, `elaborate` starts from zero. Each training **replaces** the saved network in `models/`. To keep the old one, add `--out other_folder/name.pt`. The saved networks are fully trained. These times are for a fast graphics card, which `train.py` uses by itself. Without one, the elaborate network needs many hours for the same result.
@@ -379,6 +393,7 @@ python -m unittest
 | `eemd.py` | **EEMD.** Splits the audio into layers from fast to slow, and finds the layer with the most constant frequency. Then it removes that layer, or makes it less static with wow and flutter. |
 | `neural.py`, `train.py` | **Elaborate network.** Has a memory for every frequency, so it can learn what "always there" means. It can also subtract tones. |
 | | **Gentle network.** The elaborate network, trained to protect the music. |
+| | **Gentler network.** The gentle network, trained to avoid every change of the music above 1 dB. |
 | | **Live and gentle live networks.** The same two, trained for the plugin. |
 | `hard_audio.py` | Harder audio for training only: hum, tones that drift or start halfway, stronger resonances, noise, wide bands, tones from 25 Hz to 20 kHz, subtle static, and long held notes. |
 
@@ -469,8 +484,9 @@ It was only built and tested on Linux, in a small test program, not in a DAW. JU
 **Linux or Mac:** install as described in [Continue on another PC](#continue-on-another-pc), then use `python clean.py my_song.wav`.
 
 - The results go to the folder `cleaned`, or the one after `-o`. A file with the same name in that folder is replaced. The originals are never changed.
-- `-m` chooses the method: `combined` (the default, removes the most), `gentle`, `live`, `elaborate` or `still_peaks` (the gentlest).
-- Use `-m gentle` if the music must stay as intact as possible. It leaves some static in, especially resonances.
+- `-m` chooses the method: `combined` (the default, removes the most), `gentle`, `gentler`, `live`, `elaborate` or `still_peaks`.
+- Use `-m gentle` to protect the music. It leaves some static in, especially resonances.
+- Use `-m gentler` if the music must stay as intact as possible. It hardly ever changes the music by more than 1 dB, but removes only about a third of the static.
 - `-m live` uses the network of the plugin. After the last training it is just as good as `combined`, also in files in which the sound changes.
 - `--strength 50` applies half of every correction, in dB: a frequency that would go down by 30 dB goes down by 15 dB. On 15 validation pieces this removed 45% of the static, and a mix of 50% only 29%.
 - `--mix 80` gives 80% cleaned sound and 20% original (the default is 100). Both line up exactly, so there is no echo. The original brings its static along: with 20% of it, the static drops by at most 14 dB, with 50% by at most 6 dB. To protect the music, `-m gentle` works much better than a mix.
