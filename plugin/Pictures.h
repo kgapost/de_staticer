@@ -1,6 +1,7 @@
 // The two pictures in the window: the input level, and where the reduction happens.
 #pragma once
 #include "Dips.h"
+#include "Reduction.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 #include <cmath>
@@ -38,7 +39,7 @@ inline juce::String hertz (double f)
     return f < 1000.0 ? juce::String (juce::roundToInt (f)) + " Hz" : juce::String (f / 1000.0, f < 10000.0 ? 2 : 1) + " kHz";
 }
 
-// Top: the average reduction. Below: a heatmap of the last 10 seconds, newest at the top.
+// Top: the typical reduction, the same that Freeze takes. Below: a heatmap of the last 10 seconds, newest at the top.
 // The two lines are the limits of the reduction, and can be moved with the mouse.
 class ReductionPicture final : public juce::Component
 {
@@ -73,29 +74,34 @@ public:
     }
 
     // Takes the new blocks from the audio thread. Call it 30 times per second.
-    void update (int numChannels, bool bypassed, bool isFrozen)
+    void update (int numChannels, bool bypassed, bool isFrozen, float strength)
     {
         frozen = isFrozen;
-        bool any = false;
-        for (size_t c = 0; c < 2; ++c)
+        updateCurve (bypassed ? 0 : numChannels, strength);
+
+        // Count the blocks, not the time: some DAWs calculate many blocks at once.
+        unsigned blocks = numChannels > 0 ? Reduction::rows : 0;
+        for (size_t c = 0; (int) c < numChannels; ++c)
         {
-            auto& r = reductions[c];
-            const unsigned written = r.written;
+            const unsigned written = reductions[c].written;
             if (written - seen[c] > Reduction::rows - 8)
                 seen[c] = written - 8;  // the window was late
-            for (; seen[c] != written; ++seen[c])
-                if ((int) c < numChannels)
-                {
-                    any = true;
-                    if (! bypassed)
-                        for (size_t b = 0; b < fresh.size(); ++b)
-                            fresh[b] = juce::jmax (fresh[b], r.row[seen[c] % Reduction::rows][b].load (std::memory_order_relaxed));
-                }
+            blocks = juce::jmin (blocks, written - seen[c]);
         }
-        if (any && ++ticks >= 2)
+        for (; blocks > 0; --blocks)
         {
-            addRow();
-            ticks = 0;
+            for (size_t c = 0; (int) c < numChannels; ++c)
+            {
+                const auto& row = reductions[c].row[seen[c]++ % Reduction::rows];
+                if (! bypassed)
+                    for (size_t b = 0; b < fresh.size(); ++b)
+                        fresh[b] = juce::jmax (fresh[b], row[b].load (std::memory_order_relaxed));
+            }
+            if (++merged == 3)  // 3 blocks are 64 ms
+            {
+                addRow();
+                merged = 0;
+            }
         }
         repaint();
     }
@@ -128,7 +134,7 @@ public:
         for (int c = 0; c < columns; ++c)
         {
             const float x = top.getX() + top.getWidth() * ((float) c + 0.5f) / columns;
-            const float y = top.getY() + top.getHeight() * juce::jmin (1.0f, average[(size_t) c] / range);
+            const float y = top.getY() + top.getHeight() * juce::jmin (1.0f, curve[(size_t) c] / range);
             c == 0 ? line.startNewSubPath (x, y) : line.lineTo (x, y);
         }
         auto fill = line;
@@ -257,12 +263,12 @@ private:
 
     void paintHeader (juce::Graphics& g) const
     {
-        juce::String title = frozen ? (approximation.empty() ? "Reduction, frozen" : "Reduction, frozen.  White: the dips to export") : "Reduction, average of the last seconds";
+        juce::String title = frozen ? (approximation.empty() ? "Reduction, frozen" : "Reduction, frozen.  White: the dips to export") : "Reduction, typical of the last 3 seconds";
         if (hover >= 0.0f)
         {
             const float f = toFrequency (hover);
             const auto c = (size_t) juce::jlimit (0, columns - 1, (int) ((hover - curveArea().getX()) / curveArea().getWidth() * columns));
-            title = hertz (f) + ":  average -" + juce::String (average[c], 1) + " dB,  now -" + juce::String (newest[c], 1) + " dB";
+            title = hertz (f) + ":  typical -" + juce::String (curve[c], 1) + " dB,  now -" + juce::String (newest[c], 1) + " dB";
         }
         g.setColour (colours::text);
         g.setFont (13.0f);
@@ -280,23 +286,40 @@ private:
         g.drawText ("-30 dB", x + 111, 4, 42, 18, juce::Justification::centredLeft);
     }
 
+    // The value of a column from the values of the frequencies. A narrow cut must stay visible.
+    static float atColumn (const std::array<float, Reduction::bins>& values, int c)
+    {
+        const auto bin = [] (float place) { return lowest * std::pow (highest / lowest, place / columns) * 2048.0f / 48000.0f; };
+        const float middle = juce::jmin (bin ((float) c + 0.5f), (float) (Reduction::bins - 1));
+        const int first = (int) std::ceil (bin ((float) c)), last = juce::jmin ((int) bin ((float) c + 1.0f), Reduction::bins - 1);
+        const int below = juce::jmin ((int) middle, Reduction::bins - 2);
+        const float part = middle - (float) below;
+        float db = values[(size_t) below] * (1.0f - part) + values[(size_t) below + 1] * part;
+        for (int b = first; b <= last; ++b)
+            db = juce::jmax (db, values[(size_t) b]);
+        return db;
+    }
+
+    void updateCurve (int numChannels, float strength)
+    {
+        std::array<float, Reduction::bins> now {};
+        for (size_t c = 0; (int) c < numChannels; ++c)
+            for (int b = 0; b < Reduction::bins; ++b)
+                now[(size_t) b] = juce::jmax (now[(size_t) b], reductions[c].shown (b));
+        for (int b = 0; b < Reduction::bins; ++b)
+            now[(size_t) b] *= strength * partInRange ((float) b * 48000.0f / 2048.0f, (float) low.getValue(), (float) high.getValue());
+        for (int c = 0; c < columns; ++c)
+            curve[(size_t) c] += 0.4f * (atColumn (now, c) - curve[(size_t) c]);  // a little smoother
+    }
+
     void addRow()
     {
         next = (next + times - 1) % times;
         juce::Image::BitmapData pixels (heat, 0, next, columns, 1, juce::Image::BitmapData::writeOnly);
-        const float speed = frozen ? 0.3f : 1.0f / 45.0f;
         for (int c = 0; c < columns; ++c)
         {
-            const auto bin = [] (float place) { return lowest * std::pow (highest / lowest, place / columns) * 2048.0f / 48000.0f; };
-            const float middle = juce::jmin (bin ((float) c + 0.5f), (float) (Reduction::bins - 1));
-            const int first = (int) std::ceil (bin ((float) c)), last = juce::jmin ((int) bin ((float) c + 1.0f), Reduction::bins - 1);
-            const int below = juce::jmin ((int) middle, Reduction::bins - 2);
-            const float part = middle - (float) below;
-            float db = fresh[(size_t) below] * (1.0f - part) + fresh[(size_t) below + 1] * part;
-            for (int b = first; b <= last; ++b)  // a narrow cut must stay visible
-                db = juce::jmax (db, fresh[(size_t) b]);
+            const float db = atColumn (fresh, c);
             newest[(size_t) c] = db;
-            average[(size_t) c] += speed * (db - average[(size_t) c]);
             pixels.setPixelColour (c, 0, ramp[(size_t) (255.0f * juce::jlimit (0.0f, 1.0f, db / range))]);
         }
         fresh.fill (0.0f);
@@ -306,12 +329,12 @@ private:
     juce::Slider &low, &high;
     std::array<unsigned, 2> seen {};
     std::array<float, Reduction::bins> fresh {};
-    std::array<float, columns> average {}, newest {};
+    std::array<float, columns> curve {}, newest {};
     std::array<juce::Colour, 256> ramp;
     std::vector<float> approximation;
     juce::Image heat { juce::Image::RGB, columns, times, true, juce::SoftwareImageType() };
     SliderDrag drag;
-    int next = 0, ticks = 0;
+    int next = 0, merged = 0;
     float hover = -1.0f;
     bool frozen = false;
 };

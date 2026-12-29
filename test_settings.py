@@ -47,7 +47,7 @@ class TestSettings(unittest.TestCase):
     def test_freeze_is_a_fixed_eq(self):
         x = tone(1000) + tone(3000)
         y = tone(1000) + 0.1 * tone(3000)
-        curve = clean.average_reduction(x, y)
+        curve = clean.typical_reduction(x, y)
         self.assertAlmostEqual(curve[128], 20, delta=1)  # 3000 Hz
         self.assertLess(curve[43], 0.5)  # 1000 Hz
         self.assertLess(level(clean.fixed_eq(x, curve, 1, 30, 20000) - y), -45)

@@ -393,7 +393,7 @@ public:
         pause.setDoubleClickReturnValue (true, -30.0);
         freezeButton.setClickingTogglesState (true);
         freezeButton.setColour (juce::TextButton::buttonOnColourId, colours::blue);
-        freezeButton.setTooltip ("Keeps the average reduction of the last 3 seconds, until you switch it off.");
+        freezeButton.setTooltip ("Keeps the reduction as the curve shows it, until you switch it off.");
         exportButton.setTooltip ("Up to 3 dips that come close to the frozen reduction, for a normal equalizer. Needs Freeze.");
         exportButton.onClick = [this] { showExports(); };
         message.setJustificationType (juce::Justification::centred);
@@ -442,7 +442,8 @@ private:
     void timerCallback() override
     {
         const bool frozen = plugin.freeze->get(), holding = plugin.reductions[0].holding;
-        picture.update (plugin.works ? plugin.numChannels.load() : 0, plugin.bypass->get(), frozen && holding);
+        picture.update (plugin.works ? plugin.numChannels.load() : 0, plugin.bypass->get(), frozen && holding,
+                        plugin.strength->get() / 100.0f);
         meter.update (plugin.reductions, plugin.numChannels);
         freezeButton.setButtonText (! frozen ? "Freeze" : holding ? "Frozen" : "Freeze: listening...");
         light = plugin.letThrough.exchange (false) ? 4 : juce::jmax (0, light - 1);

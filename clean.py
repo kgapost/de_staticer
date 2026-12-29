@@ -9,7 +9,7 @@
     python clean.py song.wav --pause -40        only much quieter moments count as a pause
     python clean.py song.wav --low 200 --high 8000   only reduce between 200 Hz and 8 kHz
     python clean.py song.wav --attack 20        the start of every note passes without reduction
-    python clean.py song.wav --freeze           one fixed EQ: the average reduction of the file
+    python clean.py song.wav --freeze           one fixed EQ: the typical reduction of the file
     python clean.py song.wav --listen-removed   also writes cleaned/song_removed.wav
 
 Methods:
@@ -121,8 +121,10 @@ def soften(x, y, strength, low=30, high=20000):
     return to_audio(weaken(before, after, torch.from_numpy(amount)), len(x))[0].numpy()
 
 
-def average_reduction(x, y, pause_db=PAUSE_DB):
-    """The average correction from x to y in dB for every frequency, without the pauses."""
+def typical_reduction(x, y, pause_db=PAUSE_DB):
+    """The typical correction from x to y in dB for every frequency, without the pauses.
+
+    It was stronger for a quarter of the time, like in plugin/Reduction.h: change both together."""
     import torch
     from neural import block_powers, music_power, to_spectrum
     if not np.any(x):
@@ -132,7 +134,7 @@ def average_reduction(x, y, pause_db=PAUSE_DB):
     music = block_powers(x)[0][0] >= 10 ** (pause_db / 10) * power
     # The small number leaves out what is too quiet to be heard, like decibels() in plugin/Cleaner.cpp.
     before, after = (to_spectrum(v * 0.1 / np.sqrt(power))[0, music].abs() ** 2 + 1e-4 for v in (x, y))
-    return torch.clamp(10 * torch.log10(before / after), min=0).mean(0).numpy()
+    return torch.quantile(torch.clamp(10 * torch.log10(before / after), min=0), 0.75, dim=0).numpy()
 
 
 def fixed_eq(x, reduction, strength, low, high):
@@ -186,7 +188,7 @@ def clean_channel(x, sr, method, model=None, strength=1, pause_db=PAUSE_DB, low=
                   freeze=False, frozen=None):
     """Clean one channel of any sample rate.
 
-    freeze applies the average reduction of the whole file as a fixed EQ. frozen is such an EQ
+    freeze applies the typical reduction of the whole file as a fixed EQ. frozen is such an EQ
     from the plugin, in dB. Then the method does not matter.
     """
     before = resample(x, sr, SR)
@@ -198,7 +200,7 @@ def clean_channel(x, sr, method, model=None, strength=1, pause_db=PAUSE_DB, low=
         if model is not None:
             y = run_network(y, model, pause_db)
         if freeze:
-            frozen = average_reduction(before, y, pause_db)
+            frozen = typical_reduction(before, y, pause_db)
     if frozen is None:
         y = soften(before, y, strength, low, high)
     else:
@@ -265,7 +267,7 @@ def add_settings(parser):
     parser.add_argument("--attack", type=float, default=0, metavar="MS",
                         help="the start of every note passes without reduction for this long (0 to 50, default: 0)")
     parser.add_argument("--freeze", action="store_true",
-                        help="apply the average reduction of the whole file as a fixed EQ")
+                        help="apply the typical reduction of the whole file as a fixed EQ")
     parser.add_argument("--frozen", type=Path, metavar="FILE",
                         help="apply the frozen reduction of the plugin, from its saved state (see plugin_settings.py)")
 

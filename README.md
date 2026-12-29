@@ -49,13 +49,13 @@ A VST3 plugin for mono and stereo, at 48 or 96 kHz. It is tested on Windows. To 
 | **Attack** | Lets the first 0 to 50 ms of every note through without reduction, static included. It needs a clear pick: it found 39 of 41 notes in the test riffs, but only about half in chords and leads. |
 | **Pause threshold** | The white line in the level meter. Sound this much quieter than the music (-30 dB at first) is cleaned, but not learnt from. Move it up if your pauses are noisy, and down if very quiet playing is taken for a pause. |
 | **Low / High limit** | The two lines in the picture. Nothing is reduced below and above them. |
-| **Freeze** | Keeps the average reduction of the last 3 seconds as a fixed EQ. It is saved with the project. Mode has no effect on it. |
+| **Freeze** | Keeps the reduction as the curve shows it, as a fixed EQ. It is saved with the project. Mode has no effect on it. |
 | **Delta** | You hear only what is removed. It is not saved, so nobody renders with it by accident. |
 | **Export...** | Turns the frozen reduction into a normal EQ, see below. |
 
-The picture shows the average reduction at the top and the last 10 seconds below it. Brighter means more reduction. Double-click a line or slider to reset it, and drag the bottom right corner to resize the window.
+The curve at the top shows the typical reduction of the last 3 seconds: it was stronger for a quarter of the time. Below it are the last 10 seconds. Brighter means more reduction. Double-click a line or slider to reset it, and drag the bottom right corner to resize the window.
 
-**Freeze** is best for resonances (87% removed on `chords1_resonance`, 71% without it). Like every fixed EQ it also cuts notes that run into it: on `lead1_mixed` the music lost was 12.8 dB instead of 1.9. For tones, use less Strength.
+**Freeze** is best for resonances (95% removed on `chords1_resonance`, 71% without it). Like every fixed EQ it also cuts notes that run into it: on `lead1_mixed` the music lost was 18.7 dB instead of 1.9. For tones, use less Strength.
 
 **Export** finds up to 3 dips of at least 3 dB, shown as a white line:
 
@@ -91,7 +91,7 @@ The results go to the folder `cleaned`, or the one after `-o`. Files with the sa
 | `--mix 80` | 80% cleaned sound and 20% original. Strength is usually better: with 20% original, the static drops by at most 14 dB. |
 | `--pause -40` | The pause threshold (-60 to -10) |
 | `--low 200 --high 8000`, `--attack 20` | As in the plugin |
-| `--freeze` | The average reduction of the whole file as a fixed EQ |
+| `--freeze` | The typical reduction of the whole file as a fixed EQ |
 | `--listen-removed` | Also writes what was removed. If you hear music in it, the correction is too strong. |
 
 WAV files with any sample rate work, and stereo stays stereo. The result is a 32-bit float WAV file.
@@ -219,7 +219,7 @@ To score another tool, process the files in `test_audio/` at 48 kHz and save the
 
 For the next Claude (or person). The trained networks are in the repo, so you need no graphics card and no training.
 
-Version 0.4.0 was built on Windows 11 with Visual Studio 2022 Build Tools (MSVC 19.44) and CMake 4.5, and passed steps 4 and 5. The user runs it in Reaper. It has not been built on Linux since the new window of 0.2.0.
+Version 0.4.1 was built on Windows 11 with Visual Studio 2022 Build Tools (MSVC 19.44) and CMake 4.5, and passed steps 4 and 5. The user runs it in Reaper. It has not been built on Linux since the new window of 0.2.0.
 
 All commands are for PowerShell, in the folder of the repo.
 
@@ -348,7 +348,7 @@ Close the DAW and copy the whole folder `De-Staticer.vst3` to `C:\Program Files\
 For Reaper, `reaper/run_job.py` runs `clean.py` in the background, and `plugin_settings.py` reads the frozen reduction from the data of the plugin.
 
 - **Do not change** the plugin codes (`Dstc`, `Dst1`), the names of the settings (`bypass`, `listen`, `mode`, `strength`, `pause`, `low`, `high`, `attack`, `freeze`) or the order in `getStateInformation`. Saved projects need them. New settings go at the end. The old place of `mix` must stay.
-- `limits()`, `average_reduction()` and `attack_gate()` in `clean.py` do the same as `setRange()`, `decibels()` and `Transients.h`. Change them together.
+- `limits()`, `typical_reduction()` and `attack_gate()` in `clean.py` do the same as `setRange()`, `Reduction::learnt()` and `Transients.h`. Change them together.
 - Ask the user before you commit or push. Do not commit `plugin/build/`.
 - JUCE has its own licence (AGPL or commercial), which matters if you share the plugin. The plugin is not signed, so Windows may warn about it.
 

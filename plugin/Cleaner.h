@@ -27,7 +27,7 @@ public:
     // of them. 30 Hz and 20 kHz mean no limit.
     void setRange (float low, float high);
 
-    // Freeze: apply the average reduction of the last seconds from now on, whatever is played.
+    // Freeze: apply the typical reduction of the last seconds from now on, whatever is played.
     void setFreeze (bool f)
     {
         frozen = f;

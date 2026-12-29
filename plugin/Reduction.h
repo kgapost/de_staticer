@@ -20,26 +20,46 @@ struct Reduction
 {
     static constexpr int bins = Network::bins;
     static constexpr int rows = 64;           // blocks the window can be late
-    static constexpr int averageBlocks = 140; // Freeze holds the average of about 3 seconds
+    static constexpr int historyBlocks = 140; // Freeze looks at about 3 seconds
+    static constexpr int refreshed = bins / 8; // frequencies that are looked at again after every block
     static constexpr int neededBlocks = 47;   // and needs at least 1 second of sound
 
-    // The average is taken in dB, like the curve in the window. An average of the power would only
-    // see the loud notes, and would let the static back in.
-    void learn (int b, float db)
+    // The typical reduction of a frequency: it was stronger for a quarter of the time. The average
+    // is too weak, because the network does little between the notes. The strongest moments are
+    // too strong, because they also have the mistakes. The window shows the same curve.
+    void learn (int b, float db) { history[b][place] = db; }
+    void learnt()
     {
-        average[b] += std::max (1.0f / averageBlocks, 1.0f / (float) (heard + 1)) * (db - average[b]);
+        place = (place + 1) % historyBlocks;
+        heard = std::min (heard + 1, 100000);
+        const int count = std::min (heard, historyBlocks);
+        for (int i = 0; i < refreshed; ++i)  // a few at a time, so no block takes long
+        {
+            float sorted[historyBlocks];
+            std::copy (history[next], history[next] + count, sorted);
+            std::nth_element (sorted, sorted + count * 3 / 4, sorted + count);
+            typical[next].store (sorted[count * 3 / 4], std::memory_order_relaxed);
+            next = (next + 1) % bins;
+        }
     }
-    void learnt() { heard = std::min (heard + 1, 100000); }
 
     void hold()
     {
         for (int b = 0; b < bins; ++b)
-            held[b] = std::clamp (std::pow (10.0f, average[b] / -20.0f), 0.001f, 1.0f);
+            held[b] = std::clamp (std::pow (10.0f, typical[b].load (std::memory_order_relaxed) / -20.0f), 0.001f, 1.0f);
         holding = true;
     }
 
-    float average[bins] {};  // reduction in dB, before Strength and the range
-    int heard = 0;
+    // What the curve in the window shows, in dB, before Strength and the range.
+    float shown (int b) const
+    {
+        return holding ? -20.0f * std::log10 (std::max (0.001f, held[b].load (std::memory_order_relaxed)))
+                       : typical[b].load (std::memory_order_relaxed);
+    }
+
+    float history[bins][historyBlocks] {};    // reduction in dB, before Strength and the range
+    int heard = 0, place = 0, next = 0;
+    std::atomic<float> typical[bins] {};
 
     std::atomic<float> held[bins] {};         // the frozen EQ
     std::atomic<bool> holding { false };
