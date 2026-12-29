@@ -497,11 +497,38 @@ JUCE has its own licence (AGPL or commercial), which matters if you share the pl
 - `--strength 50` applies half of every correction, in dB: a frequency that would go down by 30 dB goes down by 15 dB. On 15 validation pieces this removed 45% of the static, and a mix of 50% only 29%.
 - `--mix 80` gives 80% cleaned sound and 20% original (the default is 100). Both line up exactly, so there is no echo. The original brings its static along: with 20% of it, the static drops by at most 14 dB, with 50% by at most 6 dB. To protect the music, `-m gentle` works much better than a mix.
 - `--pause -40` changes what counts as a pause (from -60 to -10, the default is -30): sound this much quieter than the music is cleaned, but the networks do not learn from it. Use a higher number, such as -20, if the noise in the pauses is loud.
+- `--low 200 --high 8000` reduces only between these two frequencies, `--attack 20` lets the first 20 ms of every note through, and `--freeze` applies the average reduction of the whole file as a fixed EQ. They work like in [the plugin](#the-plugin).
 - `--listen-removed` also writes `my_song_removed.wav`: the original minus the result. If you hear music in it, the correction is too strong.
 - WAV files with any sample rate work, and stereo stays stereo. The result is a 32-bit float WAV file.
 - Long files are cleaned in pieces of 5 seconds, because the network gets weaker in long audio.
 
 To score another tool, such as a plugin in a DAW, process the files in `test_audio/` and save them in another folder **with the same file names**, at 48 kHz. Then run `python measure.py that_folder/`.
+
+## Use it in Reaper
+
+`reaper/De-Static (offline).lua` cleans the selected items with `clean.py`. The methods for whole files are better than the live plugin, so you can look for good settings with the plugin, and then let the script do the work.
+
+**Install:** run `setup.bat`. Then in Reaper: Actions > Show action list > New action > Load ReaScript, and choose the file in the folder `reaper`. Leave it there, because it needs the Python files.
+
+**Use:** select items and run the action.
+
+1. The script reads the settings of the De-Staticer plugin on the take or the track. Mode Normal becomes `combined`, Gentle becomes `gentle`. You can change everything in the window that opens. Without the plugin it starts with the normal settings.
+2. The files are cleaned in the background.
+3. Every item gets the result as a new take. The original take stays below it, and one Undo removes everything. The plugin is switched off, so the sound is not cleaned twice. This is for the whole track, also for items that you did not select.
+
+- The new files are in the folder `De-Static` in the media folder of the project. Save the project first, or they go to the standard folder of Reaper.
+- The whole source file is cleaned, also when the item shows only a part of it. So the network can hear more music, and the item can still be made longer.
+- With **Freeze** on in the plugin, the script applies exactly this frozen EQ. That sounds like the plugin, not better. For the best quality, answer "n" at Freeze.
+- Only WAV files work. Glue other items first.
+- It was tested with Reaper 7.78 on Windows.
+
+| File | What it does |
+|---|---|
+| `reaper/De-Static (offline).lua` | The part inside Reaper |
+| `reaper/run_job.py` | Runs `clean.py` in the background |
+| `plugin_settings.py` | Reads the frozen reduction from the data of the plugin |
+
+`limits()`, `average_reduction()` and `attack_gate()` in `clean.py` do the same as `setRange()`, `decibels()` and `Transients.h` in `plugin/`. Change them together.
 
 ## Known limits
 
