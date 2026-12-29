@@ -1,4 +1,4 @@
-// The VST3 plugin: applies one of two networks to every channel.
+// The VST3 plugin: applies one of three networks to every channel.
 #include "Cleaner96.h"
 #include <BinaryData.h>
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -18,11 +18,13 @@ public:
     {
         static_assert (BinaryData::network_binSize == Network::numWeights * 4);
         static_assert (BinaryData::gentle_binSize == Network::numWeights * 4);
+        static_assert (BinaryData::gentler_binSize == Network::numWeights * 4);
         std::memcpy (weights[0].data(), BinaryData::network_bin, sizeof weights[0]);
         std::memcpy (weights[1].data(), BinaryData::gentle_bin, sizeof weights[1]);
+        std::memcpy (weights[2].data(), BinaryData::gentler_bin, sizeof weights[2]);
         addParameter (bypass = new juce::AudioParameterBool ({ "bypass", 1 }, "Bypass", false));
         addParameter (listen = new juce::AudioParameterBool ({ "listen", 1 }, "Listen to removed", false));
-        addParameter (mode = new juce::AudioParameterChoice ({ "mode", 1 }, "Mode", { "Normal", "Gentle" }, 0));
+        addParameter (mode = new juce::AudioParameterChoice ({ "mode", 1 }, "Mode", { "Normal", "Gentle", "Gentler" }, 0));
         addParameter (strength = new juce::AudioParameterFloat ({ "strength", 1 }, "Strength",
             juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 100.0f,
             juce::AudioParameterFloatAttributes().withLabel ("%")));
@@ -96,7 +98,8 @@ public:
             *bypass = in.readBool();
         *mix = size >= 5 ? in.readFloat() : 100.0f;  // older versions had no mix
         *strength = size >= 9 ? in.readFloat() : 100.0f;
-        *mode = size >= 10 && in.readByte() == 1 ? 1 : 0;
+        const int network = size >= 10 ? in.readByte() : 0;
+        *mode = network == 1 || network == 2 ? network : 0;
         *pause = size >= 14 ? in.readFloat() : -30.0f;
     }
 
@@ -121,7 +124,7 @@ public:
     std::atomic<bool> works { true };
 
 private:
-    using Weights = std::array<std::array<float, Network::numWeights>, 2>;  // normal and gentle
+    using Weights = std::array<std::array<float, Network::numWeights>, 3>;  // normal, gentle and gentler
 
     struct Settings
     {
@@ -146,13 +149,13 @@ private:
         virtual void process (float* samples, int count, const Settings&) = 0;
     };
 
-    // Both networks, plus the untouched sound with the same delay, for the mix and the bypass.
+    // All networks, plus the untouched sound with the same delay, for the mix and the bypass.
     // Only the chosen network works. After a change the new one first listens for a while,
     // because it has to get to know the sound. Then the sound fades over to it.
     template <typename Engine>
     struct Channel final : AnyChannel
     {
-        explicit Channel (const Weights& w) : engines { Engine (w[0].data()), Engine (w[1].data()) } {}
+        explicit Channel (const Weights& w) : engines { Engine (w[0].data()), Engine (w[1].data()), Engine (w[2].data()) } {}
         void reset() override
         {
             for (auto& e : engines)
@@ -171,7 +174,8 @@ private:
             {
                 changing = true;
                 heard = 0;
-                engines[1 - active].reset();
+                next = s.network;
+                engines[next].reset();
             }
             for (auto& e : engines)
             {
@@ -201,17 +205,17 @@ private:
         void fadeOver (const float* samples, int n, int wanted)
         {
             std::copy (samples, samples + n, other.begin());
-            engines[1 - active].process (other.data(), n);
+            engines[next].process (other.data(), n);
             heard = juce::jmin (heard + n, 2 * Engine::rate);
-            const bool ready = heard == 2 * Engine::rate && wanted != active;
+            const bool ready = heard == 2 * Engine::rate && wanted == next;
             for (int i = 0; i < n; ++i)
             {
                 move (fade, ready ? 1.0f : 0.0f);
                 clean[(size_t) i] += fade * (other[(size_t) i] - clean[(size_t) i]);
             }
             if (fade >= 1.0f)
-                active = 1 - active;
-            if (fade >= 1.0f || (fade <= 0.0f && wanted == active))
+                active = next;
+            if (fade >= 1.0f || (fade <= 0.0f && wanted != next))  // done, or no longer wanted
             {
                 changing = false;
                 fade = 0.0f;
@@ -221,10 +225,10 @@ private:
         {
             value += juce::jlimit (-0.001f, 0.001f, target - value);
         }
-        Engine engines[2];
+        Engine engines[3];
         std::array<float, Engine::delay> dry {};
         std::array<float, 256> clean {}, other {};
-        int place = 0, active = 0, heard = 0;
+        int place = 0, active = 0, next = 0, heard = 0;
         bool started = false, changing = false;
         float wet = 1.0f, removed = 0.0f, fade = 0.0f;
     };
@@ -299,7 +303,8 @@ private:
     }
     struct ModeBox final : juce::ComboBox  // needs its choices before it is linked
     {
-        ModeBox() { addItemList ({ "Normal: removes the most", "Gentle: protects the music" }, 1); }
+        ModeBox() { addItemList ({ "Normal: removes the most", "Gentle: protects the music",
+                                  "Gentler: hardly touches the music" }, 1); }
     };
     Plugin& plugin;
     juce::ToggleButton button { "Bypass" }, listenButton { "Listen to removed" };

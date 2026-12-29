@@ -8,6 +8,7 @@
     python train.py static-data              make long training audio with noise, bands and subtle static
     python train.py gentle --minutes 40      train the network that protects the music
     python train.py gentler --minutes 50     train the one that avoids every change above 1 dB
+    python train.py gentler_live --minutes 70   the same for the plugin (gentle_live: gentle for the plugin)
 """
 import argparse
 import os
@@ -52,6 +53,8 @@ RECIPES = {
                           protect=0.6, batch=2),
     "gentler": Recipe(("live", "hard", "static", "static"), 12, "gentle", 1e-3, switch=0.25, clean_share=0.2,
                       protect=0.6, strict=2),
+    "gentler_live": Recipe(("live", "hard", "static", "static"), 18, "gentle_live", 1e-3, switch=0.5, clean_share=0.2,
+                           protect=0.6, strict=2, batch=2),
 }
 STRICT_DB = 0.7  # a little below the goal of 1 dB
 

@@ -53,6 +53,8 @@ Static removed (%) / error (dB) for each kind of problem:
 | Gentler neural network | 44 / -29.1 | 39 / -26.9 | 13 / -10.9 | 43 / -16.1 |
 <!-- results:end -->
 
+All six networks side by side, with the ones of the plugin: [comp.md](comp.md).
+
 How to read the table:
 
 - **Static removed:** how much of the problem can no longer be heard above the music. Higher is better.
@@ -262,13 +264,15 @@ You probably cannot do this part alone. Ask the user to do it with you:
 - [ ] After saving and opening the project, all settings are back, except Listen to removed. It is always off, so nobody renders with it by accident.
 - [ ] It works on a mono and on a stereo track.
 
+**Mode has three choices since 29 December 2026** (Normal, Gentle, Gentler). Older projects open with the same mode. If a project *automates* Mode, check it: many DAWs store the position in the list, so "Gentle" can become "Gentler".
+
 **Measure it in the DAW.** Put these three files from `test_audio\` in a 48 kHz project, with the plugin at Strength 100%, Mix 100% and Pause threshold -30 dB. Render each file on its own from its start, as a 32-bit float WAV at 48 kHz, with the same file name, into an empty folder. Then run `.venv\Scripts\python measure.py that_folder`. Expected:
 
-| File | Normal: removed / error | Gentle: removed / error |
-|---|---|---|
-| `riff1_steady.wav` | 56% / -39.1 dB | 45% / -40.0 dB |
-| `lead1_mixed.wav` | 67% / -23.1 dB | 61% / -21.3 dB |
-| `chords2_clean.wav` | - / -44.3 dB | - / -58.1 dB |
+| File | Normal: removed / error | Gentle: removed / error | Gentler: removed / error |
+|---|---|---|---|
+| `riff1_steady.wav` | 56% / -39.1 dB | 45% / -40.0 dB | 28% / -39.6 dB |
+| `lead1_mixed.wav` | 67% / -23.1 dB | 61% / -21.3 dB | 51% / -20.7 dB |
+| `chords2_clean.wav` | - / -44.3 dB | - / -58.1 dB | - / -70.1 dB |
 
 Small differences are fine. The script also says that 27 files are missing, which is fine here.
 
@@ -279,7 +283,7 @@ Small differences are fine. The script also says that 27 files are missing, whic
 | "Filename too long" while JUCE is downloaded | Use a shorter folder, or run `git config --global core.longpaths true` (ask the user, it changes their Git settings). |
 | CMake finds no compiler | The C++ tools of Visual Studio are missing (step 1), or the terminal is older than the installation. |
 | CMake complains about the generator or platform | Delete `plugin\build` and start step 3 again. |
-| `static_assert` about `network_binSize` or `gentle_binSize` | The file is damaged. `network.bin` and `gentle.bin` must have exactly 102,800 bytes. |
+| `static_assert` about `network_binSize`, `gentle_binSize` or `gentler_binSize` | The file is damaged. `network.bin`, `gentle.bin` and `gentler.bin` must have exactly 102,800 bytes. |
 | Compiler errors in our own files | Visual Studio is stricter in some places than the Linux compiler. Make the smallest repair, and keep it correct for Linux too. |
 | Line 1 of step 4 is above -80 dB | Do not raise the limit. Look at `Four.h` (four numbers at once) and at the compiler options; `/fp:fast` must not be used. |
 | The load is much higher than 14% | Check that it is a Release build. Then look at `transform` in `Cleaner.cpp`: complex numbers can be slower with Visual Studio. |
@@ -294,8 +298,8 @@ Small differences are fine. The script also says that 27 files are missing, whic
 | `Cleaner.h/.cpp` | Cleans one channel at 48 kHz: blocks, loudness, pauses, Strength. Spreads the work evenly over time. |
 | `Cleaner96.h/.cpp` | The same for 96 kHz, with a 48 kHz copy. |
 | `Plugin.cpp` | The JUCE part: settings, window, Mode, Mix, Bypass, delay. |
-| `network.bin`, `gentle.bin` | The two trained networks, built into the plugin. |
-| `export_weights.py` | Writes these two files. Only needed after a new training. |
+| `network.bin`, `gentle.bin`, `gentler.bin` | The three trained networks (Normal, Gentle, Gentler), built into the plugin. |
+| `export_weights.py` | Writes these three files. Only needed after a new training. |
 | `try_engine.cpp`, `check_engine.py` | The check of step 4. |
 
 **Do not change** the plugin codes in `CMakeLists.txt` (`Dstc`, `Dst1`), the names of the settings (`bypass`, `listen`, `mode`, `strength`, `mix`, `pause`), or the order in `getStateInformation`. Saved DAW projects need them. A new setting goes at the end.
@@ -382,7 +386,7 @@ python -m unittest
 4. Train with more music (`SETS` in `train.py`) or a bigger network. Longer training alone will not help much more.
 5. Improve bands with a bigger network. More training audio alone did not help.
 6. Let a network only *find* the static and let method 1 remove it. Running one after the other already helps.
-7. Train the live networks again. `train.py live` and `gentle_live` already use the new pause rules, but the saved networks have never been trained with them. The other networks do not use the rules in training yet.
+7. Train the live networks again. `train.py` already uses the new pause rules for them, but only the gentler live network has been trained since then, and its training audio had no long pauses. The other networks do not use the rules in training yet.
 8. Build the plugin for Windows and try it in a DAW: see the [handout](#handout-build-the-plugin-on-windows). After that, build it for Mac.
 
 ## The methods
@@ -394,14 +398,14 @@ python -m unittest
 | `neural.py`, `train.py` | **Elaborate network.** Has a memory for every frequency, so it can learn what "always there" means. It can also subtract tones. |
 | | **Gentle network.** The elaborate network, trained to protect the music. |
 | | **Gentler network.** The gentle network, trained to avoid every change of the music above 1 dB. |
-| | **Live and gentle live networks.** The same two, trained for the plugin. |
+| | **Live, gentle live and gentler live networks.** The same three, trained for the plugin. |
 | `hard_audio.py` | Harder audio for training only: hum, tones that drift or start halfway, stronger resonances, noise, wide bands, tones from 25 Hz to 20 kHz, subtle static, and long held notes. |
 
 All networks have about 25,700 numbers to learn, which is very small.
 
 ## The plugin
 
-`plugin/` has a VST3 plugin that applies a live network, in mono or stereo. **Mode** chooses between two: Normal removes the most, Gentle protects the music. There are also two knobs, a slider and a bypass. **Strength** makes every correction weaker, in dB. **Mix** adds the original sound (100% = only the cleaned sound). Strength is usually the better choice, because a mix brings the static back faster. **Pause threshold** decides what counts as a pause: sound this much quieter than the music (-30 dB at first) is cleaned, but the plugin does not learn from it. Move it up if the noise in your pauses is louder than that, and down if very quiet playing is taken for a pause. With **Listen to removed** you hear only what the plugin takes away. To build it you need CMake and a C++ compiler (JUCE 9.0.7 is downloaded by itself). For Windows, follow the [handout](#handout-build-the-plugin-on-windows). On Linux:
+`plugin/` has a VST3 plugin that applies a live network, in mono or stereo. **Mode** chooses between three: Normal removes the most, Gentle protects the music, and Gentler hardly ever changes the music by more than 1 dB, but leaves most of the static in. There are also two knobs, a slider and a bypass. **Strength** makes every correction weaker, in dB. **Mix** adds the original sound (100% = only the cleaned sound). Strength is usually the better choice, because a mix brings the static back faster. **Pause threshold** decides what counts as a pause: sound this much quieter than the music (-30 dB at first) is cleaned, but the plugin does not learn from it. Move it up if the noise in your pauses is louder than that, and down if very quiet playing is taken for a pause. With **Listen to removed** you hear only what the plugin takes away. To build it you need CMake and a C++ compiler (JUCE 9.0.7 is downloaded by itself). For Windows, follow the [handout](#handout-build-the-plugin-on-windows). On Linux:
 
 ```
 cmake -S plugin -B plugin/build
@@ -422,19 +426,30 @@ A live plugin cannot know the loudness of the whole file, so it follows the loud
 | Do nothing | 0 | -18.7 | none |
 | Normal | 64 | -23.4 | -42.9 |
 | Gentle | 46 | -20.7 | -58.5 |
+| Gentler | 33 | -20.0 | -67.6 |
 | Normal, 2 minutes, other music every 10 seconds | 60 | -22.1 | -39.5 |
 | Gentle, 2 minutes, other music every 10 seconds | 42 | -19.9 | -57.6 |
+| Gentler, 2 minutes, other music every 10 seconds | 28 | -19.3 | -64.2 |
+
+How often the level of the music changes by more than 1 dB (every third of an octave, about 23 times a second), on the same music:
+
+| | Clean music | With static | Largest change, clean / with static |
+|---|---|---|---|
+| Normal | 1.93% | 4.04% | 18.9 / 31.8 dB |
+| Gentle | 0.65% | 1.22% | 16.6 / 31.9 dB |
+| Gentler | 0.00% | 0.18% | 0.9 / 14.1 dB |
+| Gentler, 2 minutes, other music every 10 seconds | 0.00% | 0.13% | 1.2 / 10.8 dB |
 
 Static removed (%) in plugin mode for each kind, on 24 new files each:
 
-| Kind of static | Normal | Normal, subtle static | Gentle | Gentle, subtle static |
-|---|---|---|---|---|
-| Tones, 25 to 150 Hz | 50 | 40 | 37 | 35 |
-| Tones, 150 Hz to 9 kHz | 62 | 63 | 57 | 54 |
-| Tones, 9 to 20 kHz | 91 | 97 | 84 | 95 |
-| Narrow bands | 52 | 17 | 29 | 8 |
-| Wide bands | 31 | 15 | 8 | 5 |
-| Noise | 58 | 41 | 55 | 32 |
+| Kind of static | Normal | Normal, subtle static | Gentle | Gentle, subtle static | Gentler | Gentler, subtle static |
+|---|---|---|---|---|---|---|
+| Tones, 25 to 150 Hz | 50 | 40 | 37 | 35 | 26 | 25 |
+| Tones, 150 Hz to 9 kHz | 62 | 63 | 57 | 54 | 44 | 41 |
+| Tones, 9 to 20 kHz | 91 | 97 | 84 | 95 | 74 | 83 |
+| Narrow bands | 52 | 17 | 29 | 8 | 14 | 3 |
+| Wide bands | 31 | 15 | 8 | 5 | 3 | 1 |
+| Noise | 58 | 41 | 55 | 32 | 27 | 14 |
 
 To train it again:
 
@@ -446,10 +461,11 @@ python train.py live --minutes 45
 python train.py live --minutes 45 --start live --data live hard --clip 36 --batch 3 --clean-share 0.1 --protect 0.05
 python train.py live --minutes 75 --start live --data live hard static static --clip 18 --batch 2 --clean-share 0.1 --protect 0.1
 python train.py gentle_live --minutes 45
+python train.py gentler_live --minutes 70
 python plugin/export_weights.py
 ```
 
-The first three commands need 18 GB of disk space and took about 70 minutes on a PC with 32 threads. The training needs 14 GB of memory on the graphics card, and it first starts from the elaborate network in `models/`.
+The first three commands need 18 GB of disk space and took about 70 minutes on a PC with 32 threads. The training needs 14 GB of memory on the graphics card, and it first starts from the elaborate network in `models/`. The gentler one continues from `gentle_live`. Two trainings ran at the same time on one card; alone it needs less time. Continuing from `gentler` instead was slightly worse. The gain from this training is small: with the `gentler` network of `clean.py`, the plugin removed 25 instead of 28% in the 2-minute files.
 
 It was only built and tested on Linux, in a small test program, not in a DAW. JUCE has its own licence (AGPL or commercial), which matters if you share the plugin.
 
