@@ -74,6 +74,7 @@ class TestSettings(unittest.TestCase):
         y = np.fft.irfft(np.fft.rfft(x) * ~gap, len(x))  # the note has lost its harmonic at 1000 Hz
         self.assertLess(np.abs(fill.fill(x, x)).max(), 1e-9)  # no holes
         self.assertLess(np.abs(fill.fill(x, y, fill.Settings(strength=0))).max(), 1e-9)
+        self.assertEqual(np.abs(fill.fill(x, y, fill.Settings(drive=0))).max(), 0)  # off
         out = fill.fill(x, y, fill.Settings(fixed=True))
         power = np.abs(np.fft.rfft(out)) ** 2
         self.assertGreater(power[gap].sum() / power.sum(), 0.97)  # only there
@@ -123,7 +124,7 @@ class TestSettings(unittest.TestCase):
             target, removed = folder / "new" / "ö.wav", folder / "new" / "ö removed.wav"
             options = ["--method", "still_peaks", "--mix", "50", "--pause=-40", "--low", "200", "--attack", "5",
                        "--emphasis", "-6", "--emphasis-freq", "1800", "--emphasis-q", "2",
-                       "--fill", "80", "--fill-tone", "70"]
+                       "--fill-drive", "50", "--fill-amount", "80", "--fill-tone", "70", "--fill-lows", "-3"]
             lines = [[source, target, removed, *options], [folder / "no.wav", folder / "a.wav", "", *options],
                      [source, folder / "b.wav", "", *options, "--high", "100"]]
             job = folder / "job.txt"

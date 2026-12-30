@@ -112,24 +112,24 @@ def main():
 
     for rate, sound in ((SR, x), (2 * SR, np.interp(np.arange(2 * len(x)) / 2, np.arange(len(x)), x))):
         normal = run(plugin(), sound, rate)
-        filled = run(plugin(fill_holes=True), sound, rate)
-        alone = run(plugin(fill_holes=True, listen_to_fill=True), sound, rate)
+        filled = run(plugin(fill_drive=50), sound, rate)
+        alone = run(plugin(fill_drive=50, listen_to_fill=True), sound, rate)
         end = slice(rate, -rate)
         apart, size = level((filled - normal - alone)[end]) - level(sound), level(alone[end]) - level(sound)
         check(f"5. The fill at {rate} Hz: level / what else changes (dB)", f"{size:.0f} / {apart:.0f}", size > -60 and apart < -100)
         for text, settings in (("Strength 0", {"strength": 0}), ("Bypass", {"bypass": True})):
-            nothing = run(plugin(fill_holes=True, **settings), sound, rate) - sound.astype(np.float32)
+            nothing = run(plugin(fill_drive=50, **settings), sound, rate) - sound.astype(np.float32)
             check(f"5. {text} at {rate} Hz: difference from the input (dB)", f"{level(nothing[end]):.0f}", level(nothing[end]) < -150)
-        delta = run(plugin(fill_holes=True, delta=True), sound, rate) - run(plugin(delta=True), sound, rate)
+        delta = run(plugin(fill_drive=50, delta=True), sound, rate) - run(plugin(delta=True), sound, rate)
         check(f"5. The fill in Delta at {rate} Hz (dB)", f"{level(delta[end]):.0f}", level(delta[end]) < -150)
     p, parts = plugin(), []
     run(p, x[:4800])
     for i in range(0, 8 * SR, 4800):  # on, off, and other qualities all the time
-        p.fill_holes, p.fill_quality_for_playback = i % 14400 != 0, ("Light", "High", "Highest")[i // 19200 % 3]
+        p.fill_drive, p.fill_quality_for_playback = 50 * (i % 14400 != 0), ("Light", "High", "Highest")[i // 19200 % 3]
         parts.append(run(p, x[i : i + 4800], reset=False))
     jumps = np.abs(np.diff(np.concatenate(parts))).max() / np.abs(np.diff(x)).max()
     check("5. Largest step while it is switched, compared to the input", f"{jumps:.2f}", jumps < 1.05)
-    settings = dict(fill_holes=True, fill_amount=80, fill_drive=70, fill_tone=20, fill_memory=90, fill_smooth=10, fill_width=30,
+    settings = dict(fill_amount=80, fill_drive=70, fill_tone=20, fill_memory=90, fill_smooth=10, fill_width=30, fill_low_shelf_db=-5,
                     fill_quality_for_playback="Light", fill_quality_for_rendering="High", freeze=True)
     p, again = plugin(**settings), plugin()
     run(p, x[: 2 * SR])

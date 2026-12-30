@@ -1,5 +1,5 @@
 // For check_fill.py: fills the holes between two raw 32-bit float files, and measures the time.
-//   try_fill before after out rate piece amount drive tone memory smooth width quality strength fixed
+//   try_fill before after out rate piece amount drive tone memory smooth width quality strength fixed lows
 #include "Fill.h"
 #include <algorithm>
 #include <chrono>
@@ -19,13 +19,13 @@ static std::vector<float> read (const char* path)
 
 int main (int count, char** args)
 {
-    if (count != 15)
+    if (count != 16)
         return 1;
     const auto number = [args] (int i) { return (float) std::atof (args[i]); };
     auto before = read (args[1]), after = read (args[2]);
     const int rate = std::atoi (args[4]), piece = std::atoi (args[5]);
     const FillSettings s { true, number (6), number (7), number (8), number (9), number (10), number (11),
-                           std::atoi (args[12]), number (13), std::atoi (args[14]) != 0 };
+                           std::atoi (args[12]), number (13), std::atoi (args[14]) != 0, number (15) };
     Fill fill (rate / 48000);
     std::vector<float> out (before.size());
     std::vector<double> times;

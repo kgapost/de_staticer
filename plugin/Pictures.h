@@ -40,13 +40,147 @@ inline juce::String hertz (double f)
     return f < 1000.0 ? juce::String (juce::roundToInt (f)) + " Hz" : juce::String (f / 1000.0, f < 10000.0 ? 2 : 1) + " kHz";
 }
 
+// The frequencies in the picture: 30 Hz to 20 kHz, every octave equally wide.
+constexpr float lowestHertz = 30.0f, highestHertz = 20000.0f;
+inline float hertzToX (juce::Rectangle<float> area, float f)
+{
+    return area.getX() + area.getWidth() * std::log (f / lowestHertz) / std::log (highestHertz / lowestHertz);
+}
+inline float xToHertz (juce::Rectangle<float> area, float x)
+{
+    return lowestHertz * std::pow (highestHertz / lowestHertz, juce::jlimit (0.0f, 1.0f, (x - area.getX()) / area.getWidth()));
+}
+
+// The emphasis: a bell on top of the heatmap ("area"), 0 dB in the middle. The dot can be moved with the mouse.
+// It turns red when the sound gets louder than 0 dB.
+class EmphasisCurve
+{
+public:
+    EmphasisCurve (juce::Slider& f, juce::Slider& g, juce::Slider& width) : frequency (f), gain (g), q (width) {}
+
+    // Takes the highest peak since the last call. Call it 30 times per second. The warning stays until
+    // 2 seconds of sound were not too loud. Silence and a stopped DAW do not count, because they do
+    // not show that it is fine now.
+    void update (float peak)
+    {
+        const auto bell = settings();
+        if (! (bell == judged))
+        {
+            judged = bell;
+            tooLoud = 0.0f;
+        }
+        if (peak > 1.0f)
+        {
+            const float over = 20.0f * std::log10 (peak);
+            tooLoud = warning > 0 ? juce::jmax (tooLoud, over) : over;
+            warning = 2 * 30;
+        }
+        else if (! bell.isOn())
+            warning = 0;
+        else if (peak > 0.001f)  // -60 dB
+            warning = juce::jmax (0, warning - 1);
+    }
+
+    bool isTooLoud() const { return warning > 0; }
+    juce::String warningText() const { return tooLoud > 0.0f ? "CLIP: " + juce::String (tooLoud, 1) + " dB over" : juce::String ("CLIP: checking"); }
+    juce::String text() const
+    {
+        const auto bell = settings();
+        return bell.isOn() ? "Emphasis:  " + juce::String (bell.gain > 0.0f ? "+" : "") + juce::String (bell.gain, 1) + " dB at "
+                                 + hertz (bell.frequency) + ",  Q " + juce::String (bell.q, 1)
+                           : juce::String ("Emphasis is off.  Drag the dot up or down");
+    }
+    // Also for the title of the sliders, so that one sees what belongs together.
+    juce::Colour colour() const { return isTooLoud() ? colours::red : settings().isOn() ? colours::amber : colours::text; }
+
+    void paint (juce::Graphics& g, juce::Rectangle<float> area) const
+    {
+        const auto bell = settings();
+        const bool on = bell.isOn();
+        juce::Path line;
+        for (float x = area.getX(); x <= area.getRight(); x += 1.0f)
+        {
+            const float y = toY (area, bell.at (xToHertz (area, x)));
+            x == area.getX() ? line.startNewSubPath (x, y) : line.lineTo (x, y);
+        }
+        if (on)
+        {
+            auto fill = line;
+            fill.lineTo (area.getRight(), toY (area, 0.0f));
+            fill.lineTo (area.getX(), toY (area, 0.0f));
+            fill.closeSubPath();
+            g.setColour (colour().withAlpha (0.18f));
+            g.fillPath (fill);
+        }
+        // The dark edge keeps it visible on a bright heatmap.
+        g.setColour (colours::surface.withAlpha (on ? 0.7f : 0.4f));
+        g.strokePath (line, juce::PathStrokeType (on ? 4.0f : 3.0f));
+        g.setColour (colour().withAlpha (on ? 1.0f : 0.45f));
+        g.strokePath (line, juce::PathStrokeType (on ? 2.0f : 1.0f));
+        const auto place = juce::Rectangle<float> (11.0f, 11.0f).withCentre (dot (area));
+        g.setColour (colours::surface);
+        g.fillEllipse (place.expanded (2.0f));
+        g.setColour (colours::text);
+        if (on)
+            g.fillEllipse (place);
+        else
+            g.drawEllipse (place.reduced (1.0f), 2.0f);
+    }
+
+    bool isOnDot (juce::Rectangle<float> area, juce::Point<float> mouse) const { return mouse.getDistanceFrom (dot (area)) <= 14.0f; }
+    bool isMoving() const { return upwards.slider != nullptr; }
+    void start (juce::Rectangle<float> area, juce::Point<float> mouse)
+    {
+        grabbed = mouse - dot (area);
+        sideways.start (frequency);
+        upwards.start (gain);
+    }
+    void move (juce::Rectangle<float> area, juce::Point<float> mouse)
+    {
+        const auto p = mouse - grabbed;
+        sideways.move (xToHertz (area, p.x));
+        upwards.move (juce::jlimit (-most, most, most * (area.getCentreY() - p.y) / (area.getHeight() / 2.0f - edge)));
+    }
+    void stop()
+    {
+        sideways.stop();
+        upwards.stop();
+    }
+    void switchOff() { set (gain, 0.0); }
+    void turnWheel (float up) { set (q, q.getValue() * std::pow (2.0, (double) up)); }
+
+private:
+    static constexpr float most = 16.0f, edge = 8.0f;  // of the gain in dB, and the pixels above and below that
+
+    Bell settings() const { return { (float) gain.getValue(), (float) frequency.getValue(), (float) q.getValue() }; }
+    static float toY (juce::Rectangle<float> area, float db) { return area.getCentreY() - (area.getHeight() / 2.0f - edge) * db / most; }
+    juce::Point<float> dot (juce::Rectangle<float> area) const
+    {
+        return { hertzToX (area, (float) frequency.getValue()), toY (area, (float) gain.getValue()) };
+    }
+    static void set (juce::Slider& slider, double value)
+    {
+        SliderDrag once;
+        once.start (slider);
+        once.move (value);
+        once.stop();
+    }
+
+    juce::Slider &frequency, &gain, &q;
+    SliderDrag sideways, upwards;
+    juce::Point<float> grabbed;
+    Bell judged;  // the settings that the warning is about
+    float tooLoud = 0.0f;
+    int warning = 0;
+};
+
 // Top: the typical reduction, the same that Freeze takes. Below: a heatmap of the last 10 seconds, newest at the top.
-// The two lines are the limits of the reduction, and can be moved with the mouse.
+// The two lines are the limits of the reduction, and can be moved with the mouse. So can the emphasis on the heatmap.
 class ReductionPicture final : public juce::Component
 {
 public:
-    ReductionPicture (std::array<Reduction, 2>& r, juce::Slider& lowSlider, juce::Slider& highSlider)
-        : reductions (r), low (lowSlider), high (highSlider)
+    ReductionPicture (std::array<Reduction, 2>& r, juce::Slider& lowSlider, juce::Slider& highSlider, EmphasisCurve& e)
+        : reductions (r), low (lowSlider), high (highSlider), emphasis (e)
     {
         for (size_t c = 0; c < 2; ++c)
             seen[c] = reductions[c].written;
@@ -60,9 +194,16 @@ public:
         heat.clear (heat.getBounds(), colours::surface);
     }
 
-    // Draws a second line: the dips that would be exported.
-    void setDips (const std::vector<Dip>& dips)
+    // Draws a second line: the dips that would be exported to Pro-Q 4, with a dot on every one.
+    void setDips (const Resonances& r)
     {
+        const auto& dips = r.dips;
+        dots.clear();
+        for (const auto& d : dips)
+            dots.push_back (d.frequency);
+        dipsTitle = "Frozen.  White: " + juce::String (dips.size())
+                        + (r.found > (int) dips.size() ? " of " + juce::String (r.found) : juce::String())
+                        + (r.found == 1 ? " dip for Pro-Q 4" : " dips for Pro-Q 4");
         approximation.clear();
         if (! dips.empty())
             for (int c = 0; c < columns; ++c)
@@ -157,6 +298,12 @@ public:
             }
             g.setColour (colours::text);
             g.strokePath (dips, juce::PathStrokeType (1.2f));
+            for (float f : dots)
+            {
+                const auto c = (size_t) juce::jlimit (0, columns - 1, (int) ((toX (f) - top.getX()) / top.getWidth() * columns));
+                const float y = top.getY() + top.getHeight() * juce::jmin (1.0f, approximation[c] / range);
+                g.fillEllipse (juce::Rectangle<float> (5.0f, 5.0f).withCentre ({ toX (f), y }));
+            }
         }
 
         // The picture is a ring: the newest row is just above "next".
@@ -177,6 +324,7 @@ public:
         const float middle = top.getBottom() + 2.0f;
         drawHandle (g, lowX, both.getY(), both.getBottom(), middle, 26.0f);
         drawHandle (g, highX, both.getY(), both.getBottom(), middle, 26.0f);
+        emphasis.paint (g, bottom);
         const auto label = [&] (const juce::Slider& s, float x)
         {
             const juce::String text = hertz (s.getValue());
@@ -193,7 +341,7 @@ public:
             label (high, highX);
 
         paintHeader (g);
-        if (hover >= 0.0f && drag.slider == nullptr)
+        if (hover >= 0.0f && drag.slider == nullptr && ! overDot && ! emphasis.isMoving())
         {
             g.setColour (colours::text.withAlpha (0.4f));
             g.drawVerticalLine ((int) hover, both.getY(), both.getBottom());
@@ -204,36 +352,58 @@ public:
     {
         const auto area = curveArea();
         hover = e.position.x >= area.getX() && e.position.x <= area.getRight() ? e.position.x : -1.0f;
-        setMouseCursor (near (e.position.x) != nullptr ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+        overDot = emphasis.isOnDot (heatArea(), e.position);
+        setMouseCursor (overDot                          ? juce::MouseCursor::PointingHandCursor
+                        : near (e.position.x) != nullptr ? juce::MouseCursor::LeftRightResizeCursor
+                                                         : juce::MouseCursor::NormalCursor);
     }
-    void mouseExit (const juce::MouseEvent&) override { hover = -1.0f; }
+    void mouseExit (const juce::MouseEvent&) override
+    {
+        hover = -1.0f;
+        overDot = false;
+    }
     void mouseDown (const juce::MouseEvent& e) override
     {
-        if (auto* s = near (e.position.x))
+        if (emphasis.isOnDot (heatArea(), e.position))
+            emphasis.start (heatArea(), e.position);
+        else if (auto* s = near (e.position.x))
             drag.start (*s);
     }
     void mouseDrag (const juce::MouseEvent& e) override
     {
+        if (emphasis.isMoving())
+            emphasis.move (heatArea(), e.position);
         const double f = toFrequency (e.position.x);
         if (drag.slider == &low)
             drag.move (juce::jmin (f, high.getValue()));
         else if (drag.slider == &high)
             drag.move (juce::jmax (f, low.getValue()));
     }
-    void mouseUp (const juce::MouseEvent&) override { drag.stop(); }
-    void mouseDoubleClick (const juce::MouseEvent& e) override  // back to no limit
+    void mouseUp (const juce::MouseEvent&) override
     {
-        if (auto* s = near (e.position.x))
+        drag.stop();
+        emphasis.stop();
+    }
+    void mouseDoubleClick (const juce::MouseEvent& e) override  // back to no emphasis or no limit
+    {
+        if (emphasis.isOnDot (heatArea(), e.position))
+            emphasis.switchOff();
+        else if (auto* s = near (e.position.x))
         {
             drag.start (*s);
             drag.move (s == &low ? lowest : highest);
             drag.stop();
         }
     }
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
+    {
+        if (heatArea().contains (e.position))
+            emphasis.turnWheel (wheel.isReversed ? -wheel.deltaY : wheel.deltaY);
+    }
 
 private:
     static constexpr int columns = 960, times = 150, margin = 42;
-    static constexpr float range = 30.0f, lowest = 30.0f, highest = 20000.0f;
+    static constexpr float range = 30.0f, lowest = lowestHertz, highest = highestHertz;
 
     juce::Rectangle<float> plotArea() const
     {
@@ -242,16 +412,8 @@ private:
     juce::Rectangle<float> curveArea() const { return plotArea().withTrimmedBottom (plotArea().getHeight() * 0.6f); }
     juce::Rectangle<float> heatArea() const { return plotArea().withTrimmedTop (plotArea().getHeight() * 0.4f + 4.0f); }
 
-    float toX (float f) const
-    {
-        const auto area = curveArea();
-        return area.getX() + area.getWidth() * std::log (f / lowest) / std::log (highest / lowest);
-    }
-    float toFrequency (float x) const
-    {
-        const auto area = curveArea();
-        return lowest * std::pow (highest / lowest, juce::jlimit (0.0f, 1.0f, (x - area.getX()) / area.getWidth()));
-    }
+    float toX (float f) const { return hertzToX (curveArea(), f); }
+    float toFrequency (float x) const { return xToHertz (curveArea(), x); }
     juce::Slider* near (float x) const
     {
         const float toLow = std::abs (x - toX ((float) low.getValue())), toHigh = std::abs (x - toX ((float) high.getValue()));
@@ -264,8 +426,10 @@ private:
 
     void paintHeader (juce::Graphics& g) const
     {
-        juce::String title = frozen ? (approximation.empty() ? "Reduction, frozen" : "Reduction, frozen.  White: the dips to export") : "Reduction, typical of the last 3 seconds";
-        if (hover >= 0.0f)
+        juce::String title = frozen ? (approximation.empty() ? "Reduction, frozen" : dipsTitle) : "Reduction, typical of the last 3 seconds";
+        if (overDot || emphasis.isMoving())
+            title = emphasis.text();
+        else if (hover >= 0.0f)
         {
             const float f = toFrequency (hover);
             const auto c = (size_t) juce::jlimit (0, columns - 1, (int) ((hover - curveArea().getX()) / curveArea().getWidth() * columns));
@@ -273,9 +437,19 @@ private:
         }
         g.setColour (colours::text);
         g.setFont (13.0f);
-        g.drawText (title, margin, 4, getWidth() - margin - 200, 18, juce::Justification::centredLeft);
-
         const int x = getWidth() - 14 - 150;
+        const auto warning = juce::Rectangle<int> (x - 122, 4, 122, 18);
+        const bool tooLoud = emphasis.isTooLoud();
+        g.drawText (title, margin, 4, (tooLoud ? warning.getX() - 6 : x) - margin, 18, juce::Justification::centredLeft);
+        if (tooLoud)
+        {
+            g.setColour (colours::red);
+            g.fillRoundedRectangle (warning.toFloat(), 3.0f);
+            g.setColour (juce::Colours::white);
+            g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+            g.drawText (emphasis.warningText(), warning, juce::Justification::centred);
+        }
+
         for (int i = 0; i < 90; ++i)
         {
             g.setColour (ramp[(size_t) (i * 255 / 89)]);
@@ -328,158 +502,18 @@ private:
 
     std::array<Reduction, 2>& reductions;
     juce::Slider &low, &high;
+    EmphasisCurve& emphasis;
     std::array<unsigned, 2> seen {};
     std::array<float, Reduction::bins> fresh {};
     std::array<float, columns> curve {}, newest {};
     std::array<juce::Colour, 256> ramp;
-    std::vector<float> approximation;
+    std::vector<float> approximation, dots;
+    juce::String dipsTitle;
     juce::Image heat { juce::Image::RGB, columns, times, true, juce::SoftwareImageType() };
     SliderDrag drag;
     int next = 0, merged = 0;
     float hover = -1.0f;
-    bool frozen = false;
-};
-
-// The emphasis: a bell that can be moved with the mouse. It has the same frequencies as the picture
-// above it. It turns red when the sound gets louder than 0 dB.
-class EmphasisPicture final : public juce::Component
-{
-public:
-    EmphasisPicture (juce::Slider& f, juce::Slider& g, juce::Slider& width) : frequency (f), gain (g), q (width)
-    {
-        setMouseCursor (juce::MouseCursor::PointingHandCursor);
-    }
-
-    // Takes the highest peak since the last call. Call it 30 times per second. The warning stays until
-    // 2 seconds of sound were not too loud. Silence and a stopped DAW do not count, because they do
-    // not show that it is fine now.
-    void update (float peak)
-    {
-        const Bell bell { (float) gain.getValue(), (float) frequency.getValue(), (float) q.getValue() };
-        if (! (bell == judged))
-        {
-            judged = bell;
-            tooLoud = 0.0f;
-        }
-        if (peak > 1.0f)
-        {
-            const float over = 20.0f * std::log10 (peak);
-            tooLoud = warning > 0 ? juce::jmax (tooLoud, over) : over;
-            warning = 2 * 30;
-        }
-        else if (! bell.isOn())
-            warning = 0;
-        else if (peak > 0.001f)  // -60 dB
-            warning = juce::jmax (0, warning - 1);
-        repaint();
-    }
-
-    void paint (juce::Graphics& g) override
-    {
-        g.fillAll (colours::surface);
-        const auto area = plotArea();
-        const Bell bell { (float) gain.getValue(), (float) frequency.getValue(), (float) q.getValue() };
-        const bool on = bell.isOn(), red = warning > 0;
-        g.setFont (12.0f);
-        for (int db : { -16, -8, 0, 8, 16 })
-        {
-            const float y = toY ((float) db);
-            g.setColour (colours::grid);
-            g.drawHorizontalLine ((int) y, area.getX(), area.getRight());
-            g.setColour (colours::quiet);
-            if (db % 16 == 0)
-                g.drawText (db == 0 ? "0 dB" : db > 0 ? "+16" : "-16", 0, (int) y - 7, margin - 5, 14, juce::Justification::centredRight);
-        }
-        g.setColour (colours::grid);
-        for (float f : { 100.0f, 300.0f, 1000.0f, 3000.0f, 10000.0f })
-            g.drawVerticalLine ((int) toX (f), area.getY(), area.getBottom());
-
-        juce::Path line;
-        for (float x = area.getX(); x <= area.getRight(); x += 1.0f)
-            x == area.getX() ? line.startNewSubPath (x, toY (bell.at (toFrequency (x)))) : line.lineTo (x, toY (bell.at (toFrequency (x))));
-        auto fill = line;
-        fill.lineTo (area.getRight(), toY (0.0f));
-        fill.lineTo (area.getX(), toY (0.0f));
-        fill.closeSubPath();
-        const auto colour = red ? colours::red : on ? colours::amber : colours::quiet;
-        g.setColour (colour.withAlpha (0.25f));
-        g.fillPath (fill);
-        g.setColour (colour);
-        g.strokePath (line, juce::PathStrokeType (2.0f));
-        g.setColour (colours::text);
-        g.fillEllipse (juce::Rectangle<float> (11.0f, 11.0f).withCentre ({ toX (bell.frequency), toY (bell.gain) }));
-
-        g.setFont (13.0f);
-        g.drawText (on ? "Emphasis:  " + juce::String (bell.gain > 0.0f ? "+" : "") + juce::String (bell.gain, 1) + " dB at " + hertz (bell.frequency) + ",  Q " + juce::String (bell.q, 1)
-                       : "Emphasis is off.  Drag the dot up or down, use the wheel for Q",
-                    margin, 3, getWidth() - margin - 200, 18, juce::Justification::centredLeft);
-        if (red)
-        {
-            const auto box = juce::Rectangle<int> (getWidth() - 14 - 176, 3, 176, 18);
-            g.setColour (colours::red);
-            g.fillRoundedRectangle (box.toFloat(), 3.0f);
-            g.setColour (juce::Colours::white);
-            g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
-            g.drawText (tooLoud > 0.0f ? "CLIP:  " + juce::String (tooLoud, 1) + " dB too loud" : juce::String ("CLIP:  checking again"), box, juce::Justification::centred);
-        }
-    }
-
-    void mouseDown (const juce::MouseEvent& e) override
-    {
-        sideways.start (frequency);
-        upwards.start (gain);
-        grabbed = e.position - juce::Point<float> (toX ((float) frequency.getValue()), toY ((float) gain.getValue()));
-        if (grabbed.getDistanceFromOrigin() > 14.0f)
-            grabbed = {};  // dragging somewhere else brings the dot there
-    }
-    void mouseDrag (const juce::MouseEvent& e) override
-    {
-        const auto area = plotArea();
-        const auto p = e.position - grabbed;
-        sideways.move (toFrequency (p.x));
-        upwards.move (juce::jlimit (-most, most, most * 2.0f * (area.getCentreY() - p.y) / area.getHeight()));
-    }
-    void mouseUp (const juce::MouseEvent&) override
-    {
-        sideways.stop();
-        upwards.stop();
-    }
-    void mouseDoubleClick (const juce::MouseEvent&) override
-    {
-        SliderDrag off;
-        off.start (gain);
-        off.move (0.0);
-        off.stop();
-    }
-    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& wheel) override
-    {
-        SliderDrag width;
-        width.start (q);
-        width.move (q.getValue() * std::pow (2.0, (double) (wheel.isReversed ? -wheel.deltaY : wheel.deltaY)));
-        width.stop();
-    }
-
-private:
-    static constexpr int margin = 42;  // like in the picture above
-    static constexpr float lowest = 30.0f, highest = 20000.0f, most = 16.0f;  // most: of the gain, in dB
-
-    juce::Rectangle<float> plotArea() const
-    {
-        return getLocalBounds().withTrimmedLeft (margin).withTrimmedRight (14).withTrimmedTop (28).withTrimmedBottom (8).toFloat();
-    }
-    float toX (float f) const { return plotArea().getX() + plotArea().getWidth() * std::log (f / lowest) / std::log (highest / lowest); }
-    float toFrequency (float x) const
-    {
-        return lowest * std::pow (highest / lowest, juce::jlimit (0.0f, 1.0f, (x - plotArea().getX()) / plotArea().getWidth()));
-    }
-    float toY (float db) const { return plotArea().getCentreY() - plotArea().getHeight() * db / (2.0f * most); }
-
-    juce::Slider &frequency, &gain, &q;
-    SliderDrag sideways, upwards;
-    juce::Point<float> grabbed;
-    Bell judged;  // the settings that the warning is about
-    float tooLoud = 0.0f;
-    int warning = 0;
+    bool frozen = false, overDot = false;
 };
 
 // The input level compared to the loudness of the music, with the pause threshold on top of it.

@@ -10,7 +10,7 @@
     python clean.py song.wav --low 200 --high 8000   only reduce between 200 Hz and 8 kHz
     python clean.py song.wav --attack 20        the start of every note passes without reduction
     python clean.py song.wav --emphasis 6 --emphasis-freq 1800   listen harder around 1.8 kHz
-    python clean.py song.wav --fill 100         fill the holes with harmonics of the music
+    python clean.py song.wav --fill-drive 50    fill the holes with harmonics of the music
     python clean.py song.wav --freeze           one fixed EQ: the typical reduction of the file
     python clean.py song.wav --listen-removed   also writes cleaned/song_removed.wav
 
@@ -244,8 +244,8 @@ def clean_file(path, target, removed, args, model):
     if args.frozen:
         curves = plugin_settings.frozen_reduction(args.frozen)
         curves = [curves[min(c, len(curves) - 1)] for c in range(x.shape[1])]
-    filling = fill.Settings(args.fill, args.fill_drive, args.fill_tone, args.fill_memory, args.fill_smooth, args.fill_width,
-                            quality=4) if args.fill > 0 else None
+    filling = fill.Settings(args.fill_amount, args.fill_drive, args.fill_tone, args.fill_memory, args.fill_smooth, args.fill_width,
+                            args.fill_lows, quality=4) if args.fill_drive > 0 else None
     y = np.stack([clean_channel(c, sr, args.method, model, args.strength / 100, args.pause, args.low, args.high,
                                 args.freeze, curve, (args.emphasis, args.emphasis_freq, args.emphasis_q), filling)
                   for c, curve in zip(x.T, curves)], axis=1)
@@ -299,13 +299,14 @@ def add_settings(parser):
                         help="the middle of this area (30 to 20000, default: 1000)")
     parser.add_argument("--emphasis-q", type=float, default=1, metavar="Q",
                         help="how narrow it is (0.3 to 20, default: 1)")
-    parser.add_argument("--fill", type=float, default=0, metavar="PERCENT",
-                        help="fill the holes with harmonics of the music, never louder than the music around them (default: 0)")
-    for name, normal, text in (("drive", 50, "how dense the harmonics are"), ("tone", 50, "0 is dark, 100 is bright"),
+    for name, normal, text in (("drive", 0, "fill the holes with harmonics of the music: how dense they are, 0 is off"),
+                               ("amount", 100, "how much is filled in, never louder than the music around the holes"), ("tone", 50, "0 is dark, 100 is bright"),
                                ("memory", 50, "how much the tape and the transformer remember"),
                                ("smooth", 50, "how much short peaks are rounded off"),
                                ("width", 0, "0 fills exactly the holes, more also next to them")):
         parser.add_argument(f"--fill-{name}", type=float, default=normal, metavar="PERCENT", help=f"{text} (default: {normal})")
+    parser.add_argument("--fill-lows", type=float, default=0, metavar="DB",
+                        help="a very gentle low shelf in front of the saturation of the fill (-8 to 8, default: 0)")
     parser.add_argument("--freeze", action="store_true",
                         help="apply the typical reduction of the whole file as a fixed EQ")
     parser.add_argument("--frozen", type=Path, metavar="FILE",
@@ -321,8 +322,10 @@ def check_settings(parser, args):
         parser.error("--low and --high must be between 30 and 20000, and --low must not be above --high")
     if not 0 <= args.attack <= 50:
         parser.error("--attack must be between 0 and 50")
-    if not all(0 <= v <= 100 for v in (args.fill, args.fill_drive, args.fill_tone, args.fill_memory, args.fill_smooth, args.fill_width)):
-        parser.error("--fill and its settings must be between 0 and 100")
+    if not all(0 <= v <= 100 for v in (args.fill_drive, args.fill_amount, args.fill_tone, args.fill_memory, args.fill_smooth, args.fill_width)):
+        parser.error("the settings of the fill must be between 0 and 100")
+    if not -8 <= args.fill_lows <= 8:
+        parser.error("--fill-lows must be between -8 and 8")
     if not (-16 <= args.emphasis <= 16 and 30 <= args.emphasis_freq <= 20000 and 0.3 <= args.emphasis_q <= 20):
         parser.error("--emphasis must be between -16 and 16, --emphasis-freq between 30 and 20000, and --emphasis-q between 0.3 and 20")
 

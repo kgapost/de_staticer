@@ -9,6 +9,7 @@ constexpr double pi = 3.14159265358979323846;
 constexpr float quiet = 1e-4f;       // leaves out what is too quiet to be heard, like in Cleaner.cpp
 constexpr float loudness = 0.1f;
 constexpr float shelfDb = 24.0f;     // how much less above 10 kHz gets into the saturation
+constexpr float lowsHertz = 300.0f;  // where the low shelf in front of the saturation does half of its gain
 constexpr float lift = 3.98107f;     // 6 dB: how much louder than next to the hole the harmonics may be made
 constexpr float safe = 0.8f;         // the fill stays 1 dB below the music around the hole
 constexpr float expand = 0.35f;      // how much more the fill moves than the music
@@ -189,6 +190,7 @@ Fill::Fill (int t)
             s[(size_t) i] = (float) std::sqrt (0.5 - 0.5 * std::cos (2.0 * pi * i / (size * u)));
         shapes.push_back (std::move (s));
     }
+    lowShelf.assign (bins, 1.0f);
     for (auto* v : { &near, &farther, &shelf, &high, &depth, &power, &ceiling, &usual, &mean, &logs, &scratch[0], &scratch[1], &scratch[2], &scratch[3] })
         v->assign (bins, 0.0f);
     for (int i = 0; i < kept; ++i)
@@ -285,6 +287,12 @@ void Fill::block (const FillSettings& s)
             w /= sum;
         smoothIs = s.smooth;
     }
+    if (s.lows != lowsIs)
+    {
+        for (int b = 0; b < bins; ++b)
+            lowShelf[(size_t) b] = decibelGain (s.lows / (1.0f + (float) b * 48000.0f / window / lowsHertz));
+        lowsIs = s.lows;
+    }
     lookAtHoles (s);
     addHarmonics (s);
     loudEnough (s);
@@ -378,8 +386,8 @@ void Fill::lookAtHoles (const FillSettings& s)
         const float exact = std::max (0.0f, 10.0f * std::log10 ((scratch[2][(size_t) b] + quiet) / (scratch[3][(size_t) b] + quiet)));
         depth[(size_t) b] = exact;
         solid[place][(size_t) b] = std::pow (10.0f, -exact / 5.0f) + 1e-6f;
-        // The copy gets much deeper holes, and less highs.
-        rich[(size_t) b] *= decibelGain (-std::min (60.0f, exact * extra)) * shelf[(size_t) b];
+        // The copy gets much deeper holes, less highs, and more or less lows.
+        rich[(size_t) b] *= decibelGain (-std::min (60.0f, exact * extra)) * shelf[(size_t) b] * lowShelf[(size_t) b];
     }
     if (s.width > 0.0f)
     {
@@ -520,7 +528,7 @@ void Fill::loudEnough (const FillSettings& s)
                 mean[(size_t) b] += speed * (p - mean[(size_t) b]);
                 logs[(size_t) b] += speed * (std::log10 (p) - logs[(size_t) b]);
             }
-            float gain = s.amount / volume[place];
+            float gain = s.amount * std::min (1.0f, 10.0f * s.drive) / volume[place];
             if (steadyCount > 0)
             {
                 const float moving = 10.0f * (std::log10 (mean[(size_t) b]) - logs[(size_t) b]);  // 0 dB: always the same

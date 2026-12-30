@@ -8,7 +8,7 @@ local TITLE = "De-Static (offline)"
 local FIELDS = "combined / gentle / gentler,Strength (%),Mix (%),Pause threshold (dB)," ..
   "Low limit (Hz),High limit (Hz),Attack (ms),Freeze (y/n),Save removed sound (y/n)," ..
   "Bypass plugin after (y/n),Emphasis (dB),Emphasis frequency (Hz),Emphasis Q," ..
-  "Fill: amount drive tone memory smooth width (or n),extrawidth=160"
+  "Fill: drive (0 = off) amount tone memory smooth width low-shelf,extrawidth=160"
 
 local function message(text) reaper.MB(text, TITLE, 0) end
 
@@ -58,8 +58,9 @@ local function find_plugin(object, prefix)
         low = number("Low limit", "30"), high = number("High limit", "20000"), attack = number("Attack", "0"),
         gain = number("Emphasis gain", "0"), freq = number("Emphasis frequency", "1000"), q = number("Emphasis Q", "1"),
         freeze = is_on("Freeze"),
-        fill = is_on("Fill holes") and table.concat({ number("Fill amount", "100"), number("Fill drive", "50"),
-          number("Fill tone", "50"), number("Fill memory", "50"), number("Fill smooth", "50"), number("Fill width", "0") }, " ") or "n",
+        fill = table.concat({ number("Fill drive", "0"), number("Fill amount", "100"), number("Fill tone", "50"),
+          number("Fill memory", "50"), number("Fill smooth", "50"), number("Fill width", "0"),
+          number("Fill low shelf", "0") }, " "),
         state = function()
           local ok, chunk = call("_GetNamedConfigParm", fx, "vst_chunk")
           return ok and chunk or ""
@@ -72,7 +73,7 @@ end
 
 local function ask(plugin, names)
   local from = plugin or { method = "combined", strength = "100", mix = "100", pause = "-30", low = "30",
-                           high = "20000", attack = "0", gain = "0", freq = "1000", q = "1", freeze = false, fill = "n" }
+                           high = "20000", attack = "0", gain = "0", freq = "1000", q = "1", freeze = false, fill = "0 100 50 50 50 0 0" }
   local function yes(b) return b and "y" or "n" end
   local values = table.concat({ from.method, from.strength, from.mix, from.pause, from.low, from.high, from.attack,
                                 yes(from.freeze), "n", yes(plugin), from.gain, from.freq, from.q, from.fill }, ",")
@@ -85,8 +86,8 @@ local function ask(plugin, names)
   local options = { "--method", a[1], "--strength", a[2], "--mix", a[3], "--pause=" .. a[4],
                     "--low", a[5], "--high", a[6], "--attack", a[7],
                     "--emphasis", a[11], "--emphasis-freq", a[12], "--emphasis-q", a[13] }
-  local names, n = { "--fill", "--fill-drive", "--fill-tone", "--fill-memory", "--fill-smooth", "--fill-width" }, 0
-  for value in a[14]:gmatch("[%d%.]+") do  -- nothing if it is "n"
+  local names, n = { "--fill-drive", "--fill-amount", "--fill-tone", "--fill-memory", "--fill-smooth", "--fill-width", "--fill-lows" }, 0
+  for value in a[14]:gmatch("%-?[%d%.]+") do
     n = n + 1
     if names[n] then options[#options + 1] = names[n] options[#options + 1] = value end
   end
@@ -172,7 +173,7 @@ local function main()
     local p = work.plugin
     work.key = "none"
     if p then
-      work.key = table.concat({ p.method, p.strength, p.mix, p.pause, p.low, p.high, p.attack, p.gain, p.freq, p.q }, "|")
+      work.key = table.concat({ p.method, p.strength, p.mix, p.pause, p.low, p.high, p.attack, p.gain, p.freq, p.q, p.fill }, "|")
       -- A frozen reduction belongs to one plugin.
       if p.freeze then work.key = work.key .. work.owner .. p.state() end
     end

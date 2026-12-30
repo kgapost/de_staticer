@@ -5,7 +5,8 @@
 
 1. The holes: where, when and how much "after" is quieter than "before".
 2. A copy of the cleaned sound gets much deeper holes, so no static is left in it, and less above
-   10 kHz (this is never undone: the air comes from the harmonics of lower notes).
+   10 kHz (this is never undone: the air comes from the harmonics of lower notes). "lows" makes its
+   lows louder or quieter. This needs no opposite later, because step 4 decides how loud the fill is.
 3. The copy is saturated by a tape and a transformer, see saturate().
 4. Only what falls into the holes is kept. It follows the loudness of the music around the hole and
    never exceeds it. Short peaks and standing tones are turned down.
@@ -28,6 +29,8 @@ LATE = 48  # samples that the filters for the higher rates need
 BACK = 9  # frames
 AHEAD = 96  # samples: 2 ms, to see short peaks before they come
 SHELF = 24.0  # dB: how much less above 10 kHz gets into the saturation
+FADE = 10  # percent: below this drive the fill also gets quieter, down to nothing at 0
+LOWS = 300  # Hz: where the low shelf in front of the saturation does half of its gain
 LIFT = 6.0  # dB: how much louder than next to the hole the harmonics may be made
 SAFE = 0.8  # the fill stays 1 dB below the music around the hole
 EXPAND = 0.35  # how much more the fill moves than the music
@@ -36,13 +39,14 @@ STEADY = 12.0  # dB: how much a standing tone is turned down
 
 @dataclass
 class Settings:
-    """All in percent except quality, which is 1, 2 or 4 times the sample rate."""
+    """All in percent except lows (dB) and quality, which is 1, 2 or 4 times the sample rate."""
     amount: float = 100
     drive: float = 50
     tone: float = 50
     memory: float = 50
     smooth: float = 50
     width: float = 0
+    lows: float = 0  # -8 to 8 dB: a very gentle low shelf in front of the saturation
     quality: int = 2
     strength: float = 100  # of the reduction that made the holes
     fixed: bool = False  # a frozen reduction also cuts loud notes, so it may be filled more
@@ -227,7 +231,8 @@ def fill(before, after, s=Settings(), details=None):
     length = len(before)
     amount, drive, tone, memory, smooth, width, strength = (
         v / 100 for v in (s.amount, s.drive, s.tone, s.memory, s.smooth, s.width, s.strength))
-    if length == 0 or strength <= 0 or not np.any(after):
+    amount *= min(1, s.drive / FADE)
+    if length == 0 or strength <= 0 or drive <= 0 or not np.any(after):
         return np.zeros(length)
     old, new = spectrum_of(before), spectrum_of(after)
     count = len(new)
@@ -252,6 +257,7 @@ def fill(before, after, s=Settings(), details=None):
     # 2. The copy, at the usual loudness.
     deeper = 10 ** (-np.minimum(60, exact * min(8, 2 / strength - 1)) / 20)
     shelf = 10 ** (-SHELF / 20 / (1 + (10000 / np.maximum(1, bins * SR / WINDOW)) ** 8))
+    shelf = shelf * 10 ** (s.lows / 20 / (1 + bins * SR / WINDOW / LOWS))
     copy = sound_of(new * deeper * shelf, length)
 
     # 3. Its harmonics. The second transform comes LATE samples too late, like in the plugin.

@@ -45,7 +45,7 @@ def run(program, before, after, s, rate=SR, piece=480):
         for name, x in zip(names, (before, after)):
             np.pad(x, (0, delay)).astype("<f4").tofile(name)
         settings = [s.amount / 100, s.drive / 100, s.tone / 100, s.memory / 100, s.smooth / 100, s.width / 100,
-                    s.quality, s.strength / 100, int(s.fixed)]
+                    s.quality, s.strength / 100, int(s.fixed), s.lows]
         done = subprocess.run([program, *names, str(rate), str(piece), *map(str, settings)], check=True, capture_output=True, text=True)
         return np.fromfile(names[2], "<f4").astype(float)[delay:], [float(v) for v in done.stdout.split()]
 
@@ -65,7 +65,8 @@ def main():
     S = fill.Settings
     cases = {"normal": S(), "frozen": S(fixed=True), "wide, dark": S(width=60, tone=10, drive=90),
              "bright, no memory": S(tone=100, memory=0, drive=20, smooth=0), "all memory, 1x": S(memory=100, smooth=100, quality=1),
-             "4x, half": S(quality=4, strength=50, amount=50)}
+             "4x, half": S(quality=4, strength=50, amount=50), "little drive": S(drive=4),
+             "more lows": S(lows=8, fixed=True), "less lows": S(lows=-8, fixed=True)}
 
     def both(s):
         return fill.fill(x, y, s), run(program, x, y, s)[0]
@@ -76,7 +77,8 @@ def main():
             d = level((a - b)[start:]) - level(a[start:])
             check(f"1. {name}: difference between C++ and Python (dB)", f"{d:.0f}", d < -40)
 
-    for name, s in (("normal", S()), ("frozen", S(fixed=True)), ("full drive", S(drive=100, smooth=0, fixed=True))):
+    for name, s in (("normal", S()), ("frozen", S(fixed=True)), ("full drive", S(drive=100, smooth=0, fixed=True)),
+                    ("more lows", S(lows=8, fixed=True))):
         details = {}
         out = fill.fill(x, y, s, details)
         inside = details["hole"][100:] > 1 - 10 ** (-0.5 / 20)  # at least 0.5 dB was removed

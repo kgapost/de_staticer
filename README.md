@@ -48,14 +48,14 @@ A VST3 plugin for mono and stereo, at 48 or 96 kHz. It is tested on Windows. To 
 | **Strength** | Makes every correction weaker, in dB. |
 | **Attack** | Lets the first 0 to 50 ms of every note through without reduction, static included. It needs a clear pick: it found 39 of 41 notes in the test riffs, but only about half in chords and leads. |
 | **Pause threshold** | The white line in the level meter. Sound this much quieter than the music (-30 dB at first) is cleaned, but not learnt from. Move it up if your pauses are noisy, and down if very quiet playing is taken for a pause. |
-| **Low / High limit** | The two lines in the picture. Nothing is reduced below and above them. |
-| **Emphasis** | Makes one area up to 16 dB louder before the network and exactly as much quieter after it, so the network finds more there. Below 0 dB it is the other way round: the network gets this area quieter and removes less of a resonance there. Drag the dot for frequency and gain, use the mouse wheel for Q, and double-click to switch it off. It turns red and shows **CLIP** when the louder sound goes over 0 dB. The warning goes out after 2 seconds of sound without clipping. |
-| **Fill holes with harmonics** | Fills what the reduction took away with harmonics of the music itself, see below. The arrow opens its settings. |
+| **Low / High limit** | The two vertical lines in the picture. Nothing is reduced below and above them. |
+| **Emphasis** | Makes one area up to 16 dB louder before the network and exactly as much quieter after it, so the network finds more there. Below 0 dB it is the other way round: the network gets this area quieter and removes less of a resonance there. Drag the dot on the heatmap for frequency and gain, use the mouse wheel there for Q, and double-click the dot to switch it off. It turns red and shows **CLIP** when the louder sound goes over 0 dB. The warning goes out after 2 seconds of sound without clipping. |
+| **Fill drive** | Fills the holes that the reduction made with harmonics of the music itself, see below. 0 switches it off. More makes the harmonics denser, not louder. The line **Fill settings** opens the rest. |
 | **Freeze** | Keeps the reduction as the curve shows it, as a fixed EQ. It is saved with the project. Mode has no effect on it. |
 | **Delta** | You hear only what is removed. It is not saved, so nobody renders with it by accident. |
 | **Export...** | Turns the frozen reduction into a normal EQ, see below. |
 
-The curve at the top shows the typical reduction of the last 3 seconds: it was stronger for a quarter of the time. Below it are the last 10 seconds. Brighter means more reduction. Double-click a line or slider to reset it, and drag the bottom right corner to resize the window.
+The curve at the top shows the typical reduction of the last 3 seconds: it was stronger for a quarter of the time. The heatmap below it shows the last 10 seconds. Brighter means more reduction. The emphasis lies on top of it, with 0 dB in the middle, so you can put it exactly on a resonance. Double-click a line or slider to reset it, and drag the bottom right corner to resize the window.
 
 **Freeze** is best for resonances (95% removed on `chords1_resonance`, 71% without it). Like every fixed EQ it also cuts notes that run into it: on `lead1_mixed` the music lost was 18.7 dB instead of 1.9. For tones, use less Strength.
 
@@ -63,13 +63,13 @@ The curve at the top shows the typical reduction of the last 3 seconds: it was s
 
 Negative emphasis makes the network leave a resonance alone: with -16 dB and Q 4 it removed 31% instead of 57%. It hardly changes what happens to tones, and it does not protect clean music. Strength and the Low / High limits are better for that. CLIP is a warning only: the plugin calculates with 32-bit float, so nothing is really cut off. With Freeze on, emphasis changes nothing.
 
-**Fill holes with harmonics** saturates a copy of the cleaned sound like a tape machine and a transformer. The copy gets much deeper holes first, so no static is left in it. Only the new harmonics that fall into the holes are added, as much as the hole is deep. They follow the music around the hole and always stay below it.
+**Fill drive** saturates a copy of the cleaned sound like a tape machine and a transformer. The copy gets much deeper holes first, so no static is left in it. Only the new harmonics that fall into the holes are added, as much as the hole is deep. They follow the music around the hole and always stay below it. Below 10% drive they also get quieter, down to nothing at 0.
 
 | Setting | What it does |
 |---|---|
 | **Amount** | How much is filled in. Less Strength also means less fill. |
-| **Drive** | How dense the harmonics are, not how loud. |
 | **Tone** | 0% is dark (transformer), 100% is bright (tape). |
+| **Low shelf** | -8 to +8 dB in front of the saturation, a very gentle shelf (half of it at 300 Hz). More lows make thicker harmonics, less make them clearer. It needs no opposite afterwards, because the fill gets its loudness from the music around the hole anyway. |
 | **Memory** | Magnetic hysteresis, core flux, bias shift and self-erasure |
 | **Smooth** | Rounds off peaks of a few milliseconds. The fill still follows the music. |
 | **Width** | 0% fills exactly the holes, more also next to them. |
@@ -87,9 +87,9 @@ On average over the 24 test files with static, with the normal settings:
 
 So it is worth most with Freeze, where the holes are deep. "Static removed" gets lower because it counts everything that is louder than the clean music, also the fill. The fill does not stand still like static: how alike its spectrum stays for about a second is 0.67 to 0.72 (the music that belongs there 0.66 to 0.67, a steady tone 1.00). Its short peaks are lower than in the missing music. Nobody has compared it by ear in a careful test yet. An equalizer from Export does not fill anything.
 
-**Export** finds up to 3 dips of at least 3 dB, shown as a white line:
+**Export** turns the frozen reduction into bands of a normal equalizer. Pro-Q 4 gets one band for every resonance, also the small ones, so you can listen to each of them and switch off or change what you do not like. The white line and its dots show them. Only what stands out by less than 0.5 dB is left out. Pro-Q 4 has 24 bands, so if there are more resonances, it gets the 24 clearest. The test files had 3 to 18. ReaEQ gets only the main dips: up to 4, of at least 3 dB.
 
-- **To FabFilter Pro-Q 4** and **To ReaEQ** (only in Reaper) add the equalizer right behind the De-Staticer and bypass the De-Staticer. Export again to update it: this sets its first 3 bands and leaves your other bands alone. If you export to the other equalizer, the first one is switched off. One undo reverses it. This does not work in input effects or effect containers.
+- **To FabFilter Pro-Q 4** and **To ReaEQ** (only in Reaper) add the equalizer right behind the De-Staticer and bypass the De-Staticer. Export again to update it: this sets its bands again and leaves the bands that you added alone. If you export to the other equalizer, the first one is switched off. One undo reverses it. This does not work in input effects or effect containers.
 - **Save as Pro-Q 4 preset** works in every DAW. Look in Pro-Q 4 under "De-Staticer". Then bypass the De-Staticer yourself, or the static is cut twice.
 - Very deep, narrow cuts come out shallower: Pro-Q 4 stops at -30 dB.
 
@@ -122,7 +122,7 @@ The results go to the folder `cleaned`, or the one after `-o`. Files with the sa
 | `--pause -40` | The pause threshold (-60 to -10) |
 | `--low 200 --high 8000`, `--attack 20` | As in the plugin |
 | `--emphasis 10 --emphasis-freq 1800 --emphasis-q 12` | As in the plugin |
-| `--fill 100` | Fills the holes, as in the plugin. Also `--fill-drive`, `--fill-tone`, `--fill-memory`, `--fill-smooth` and `--fill-width`. |
+| `--fill-drive 50` | Fills the holes, as in the plugin. Also `--fill-amount`, `--fill-tone`, `--fill-memory`, `--fill-smooth`, `--fill-width` and `--fill-lows`. |
 | `--freeze` | The typical reduction of the whole file as a fixed EQ |
 | `--listen-removed` | Also writes what was removed. If you hear music in it, the correction is too strong. |
 
@@ -136,7 +136,7 @@ WAV files with any sample rate work, and stereo stays stereo. The result is a 32
 
 **Use:** select items and run the action.
 
-1. It reads the settings of the De-Staticer on the take or track. Normal becomes `combined`, Gentle `gentle` and Gentler `gentler`. You can change everything in the window that opens. For the fill, write its six settings with spaces between them, or "n".
+1. It reads the settings of the De-Staticer on the take or track. Normal becomes `combined`, Gentle `gentle` and Gentler `gentler`. You can change everything in the window that opens. For the fill, write its seven settings with spaces between them. The first is the drive, and 0 switches it off.
 2. The files are cleaned in the background.
 3. Every item gets the result as a new take. One undo removes everything. The plugin is switched off for the whole track, so nothing is cleaned twice.
 
@@ -253,7 +253,7 @@ To score another tool, process the files in `test_audio/` at 48 kHz and save the
 
 For the next Claude (or person). The trained networks are in the repo, so you need no graphics card and no training.
 
-Version 0.7.0 was built on Windows 11 with Visual Studio 2022 Build Tools (MSVC 19.44) and CMake 4.5, and passed steps 4 and 5. The user runs it in Reaper. It has not been built on Linux since the new window of 0.2.0.
+Version 0.8.0 was built on Windows 11 with Visual Studio 2022 Build Tools (MSVC 19.44) and CMake 4.5, and passed steps 4 and 5. The user runs it in Reaper. It has not been built on Linux since the new window of 0.2.0.
 
 All commands are for PowerShell, in the folder of the repo.
 

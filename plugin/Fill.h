@@ -12,6 +12,7 @@ struct FillSettings
     int quality = 2;        // the saturation works at 1, 2 or 4 times 48 kHz
     float strength = 1.0f;  // of the reduction that made the holes
     bool fixed = false;     // the reduction is frozen
+    float lows = 0.0f;      // -8 to 8 dB: a very gentle low shelf in front of the saturation
 };
 
 // The Fourier transform for one size.
@@ -96,7 +97,7 @@ private:
     Saturation saturation;
     int position = 0, delayed = 0, waitingPlace = 0, quality = 0, up = 1;
     bool working = false;
-    float smoothIs = -1.0f, weights[back + later + 1] {};
+    float smoothIs = -1.0f, lowsIs = 0.0f, weights[back + later + 1] {};
     long long frame = 0;
 
     double usualPower = 0.0;  // of the fill in the last 30 ms
@@ -105,6 +106,6 @@ private:
     float volume[kept] {};
     bool music[kept] {};
     std::vector<float> hole[kept], solid[kept], around[kept];
-    std::vector<float> near, farther, shelf, high, depth, power, ceiling, usual, mean, logs, scratch[4];
+    std::vector<float> near, farther, shelf, lowShelf, high, depth, power, ceiling, usual, mean, logs, scratch[4];
     std::vector<Complex> rich;
 };

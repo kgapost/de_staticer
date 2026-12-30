@@ -2,6 +2,7 @@
 #pragma once
 #include "Dips.h"
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <map>
@@ -55,8 +56,9 @@ public:
     static constexpr const char* mark = "This is the one";
 
     // Also bypasses this plugin. All of it is one undo step. Only for the message thread.
+    // ours: the bands of Pro-Q that are from us, one bit for each. Keep it for the next time.
     // Returns nothing if it worked, or else what went wrong.
-    juce::String add (Equalizer kind, const std::vector<Dip>& dips)
+    juce::String add (Equalizer kind, const std::vector<Dip>& dips, int& ours)
     {
         Chain chain;
         if (! open (chain))
@@ -72,7 +74,7 @@ public:
         void* const project = host->getReaperParent (3);
         if (begin != nullptr && end != nullptr)
             begin (project);
-        const auto problem = place (chain, self + 1, kind, dips);
+        const auto problem = place (chain, self + 1, kind, dips, ours);
         if (problem.isEmpty())
             chain.setParam (chain.owner, self, paramsOf (chain, self)["Bypass"], 1.0);
         if (begin != nullptr && end != nullptr)
@@ -91,6 +93,7 @@ private:
         bool (*paramName) (void*, int, int, char*, int) = nullptr;
         bool (*paramText) (void*, int, int, char*, int) = nullptr;
         bool (*setParam) (void*, int, int, double) = nullptr;
+        double (*getParam) (void*, int, int) = nullptr;
         bool (*getConfig) (void*, int, const char*, char*, int) = nullptr;
         bool (*setConfig) (void*, int, const char*, const char*) = nullptr;
         void (*setEnabled) (void*, int, bool) = nullptr;
@@ -134,7 +137,8 @@ private:
         };
         return c.owner != nullptr && load (c.count, "GetCount") && load (c.numParams, "GetNumParams")
             && load (c.paramName, "GetParamName") && load (c.paramText, "GetFormattedParamValue")
-            && load (c.setParam, "SetParamNormalized") && load (c.getConfig, "GetNamedConfigParm")
+            && load (c.setParam, "SetParamNormalized") && load (c.getParam, "GetParamNormalized")
+            && load (c.getConfig, "GetNamedConfigParm")
             && load (c.setConfig, "SetNamedConfigParm") && load (c.setEnabled, "SetEnabled")
             && load (c.remove, "Delete") && load (c.add, "AddByName");
     }
@@ -152,7 +156,7 @@ private:
     }
 
     // Uses the equalizer from last time if it is still there, so pressing again does not cut twice.
-    static juce::String place (const Chain& c, int position, Equalizer kind, const std::vector<Dip>& dips)
+    static juce::String place (const Chain& c, int position, Equalizer kind, const std::vector<Dip>& dips, int& ours)
     {
         const juce::String start = "De-Static EQ", product = kind == Equalizer::proQ ? "Pro-Q 4" : "ReaEQ";
         const juce::String title = start + " (" + product + ")";
@@ -176,8 +180,10 @@ private:
                 return "Reaper did not find " + product;
             for (auto& other : others)
                 ++other;  // the new one is in front of them
+            if (kind == Equalizer::proQ)
+                ours = 0;
         }
-        if (! (kind == Equalizer::proQ ? setProQ (c, fx, dips) : setReaEQ (c, fx, dips, added)))
+        if (! (kind == Equalizer::proQ ? setProQ (c, fx, dips, ours) : setReaEQ (c, fx, dips, added)))
         {
             if (added)
                 c.remove (c.owner, fx);
@@ -198,9 +204,8 @@ private:
         return params;
     }
 
-    static constexpr int ours = 3;  // the bands we use; you can add others and they stay
-
-    static bool setProQ (const Chain& c, int fx, const std::vector<Dip>& dips)
+    // You can add your own bands to the equalizers, and they stay.
+    static bool setProQ (const Chain& c, int fx, std::vector<Dip> dips, int& ours)
     {
         const auto params = paramsOf (c, fx);
         bool good = true;
@@ -209,13 +214,32 @@ private:
             const auto p = params.find ("Band " + juce::String (band + 1) + " " + name);
             good = good && p != params.end() && c.setParam (c.owner, fx, p->second, juce::jlimit (0.0, 1.0, value));
         };
-        for (int i = 0; i < ours; ++i)
+        std::vector<int> free;
+        for (int i = 0; i < 24; ++i)
+            if (const auto p = params.find ("Band " + juce::String (i + 1) + " Used"); p != params.end())
+                if ((ours >> i & 1) != 0 || c.getParam (c.owner, fx, p->second) < 0.5)
+                    free.push_back (i);
+        if (free.empty())
+            return false;
+        if (dips.size() > free.size())  // too many own bands: leave out the smallest dips
         {
-            const bool used = i < (int) dips.size();
-            set (i, "Used", used ? 1.0 : 0.0);
-            if (! used)
+            std::sort (dips.begin(), dips.end(), [] (const Dip& x, const Dip& y) { return x.gain < y.gain; });
+            dips.resize (free.size());
+            std::sort (dips.begin(), dips.end(), [] (const Dip& x, const Dip& y) { return x.frequency < y.frequency; });
+        }
+        const int before = std::exchange (ours, 0);
+        for (size_t n = 0; n < free.size(); ++n)
+        {
+            const int i = free[n];
+            if (n >= dips.size())
+            {
+                if ((before >> i & 1) != 0)
+                    set (i, "Used", 0.0);
                 continue;
-            const auto& d = dips[(size_t) i];
+            }
+            ours |= 1 << i;
+            const auto& d = dips[n];
+            set (i, "Used", 1.0);
             set (i, "Enabled", 1.0);
             set (i, "Shape", 0.0);  // bell
             set (i, "Frequency", std::log ((double) d.frequency / 10.0) / std::log (3000.0));  // 10 to 30000 Hz
@@ -227,6 +251,7 @@ private:
 
     static bool setReaEQ (const Chain& c, int fx, const std::vector<Dip>& dips, bool added)
     {
+        constexpr int ours = 4;  // as many as findDips() finds
         bool good = true;
         // These work, but Reaper returns false for them, so look at the result.
         const auto change = [&] (const juce::String& key, const char* value)
