@@ -1,5 +1,5 @@
-// Makes one area louder before the network, so it listens harder there, and exactly as much quieter
-// after it. Without a network in between, nothing changes, also while the settings move: the second
+// Makes one area louder (or quieter) before the network, so it listens harder (or less) there, and does
+// the exact opposite after it. Without a network in between, nothing changes, also while the settings move: the second
 // filter uses the settings that the first one had for the same sample. Plain C++, no JUCE.
 #pragma once
 #include <algorithm>
@@ -12,6 +12,8 @@ struct Bell
     float gain = 0.0f, frequency = 1000.0f, q = 1.0f;  // gain in dB
     bool operator== (const Bell& o) const { return gain == o.gain && frequency == o.frequency && q == o.q; }
 
+    bool isOn() const { return std::abs (gain) > 0.01f; }
+
     // For the picture: the gain in dB at a frequency.
     float at (float f, double rate = 48000.0) const;
 };
@@ -22,7 +24,7 @@ struct BellFilter
     BellFilter() = default;
     BellFilter (const Bell& s, double rate)
     {
-        flat = s.gain == 0.0f;
+        flat = ! s.isOn();
         const double a = std::pow (10.0, s.gain / 40.0);
         const double w = 2.0 * 3.14159265358979323846 * s.frequency / rate, alpha = std::sin (w) / (2.0 * s.q);
         b0 = 1.0 + alpha * a;

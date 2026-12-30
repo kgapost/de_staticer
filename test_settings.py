@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 
 import clean
+import fill
 import plugin_settings
 from wav import read_channels, write_wav
 
@@ -59,8 +60,30 @@ class TestSettings(unittest.TestCase):
         louder = clean.emphasize(x, 10, 3000, 8)
         self.assertLess(level(louder - tone(1000) - 10**0.5 * tone(3000)), -35)
         self.assertLess(level(clean.emphasize(louder, 10, 3000, 8, back=True) - x), -120)
-        y = clean.clean_channel(x, SR, "still_peaks", strength=0, emphasis=(10, 3000, 8))
-        self.assertLess(level(y - x), -120)
+        self.assertLess(level(clean.emphasize(x, -16, 3000, 8) - clean.emphasize(x, 16, 3000, 8, back=True)), -120)
+        for gain in (16, -16):
+            y = clean.clean_channel(x, SR, "still_peaks", strength=0, emphasis=(gain, 3000, 8))
+            self.assertLess(level(y - x), -120)
+
+    def test_fill(self):
+        t = np.arange(4 * SR) / SR
+        loud = 0.02 + 0.2 * np.exp(-(t % 0.5) * 6)
+        x = loud * sum(np.sin(2 * np.pi * 250 * k * t + k) / k for k in range(1, 60))
+        f = np.fft.rfftfreq(len(x), 1 / SR)
+        gap = np.abs(f - 1000) < 150
+        y = np.fft.irfft(np.fft.rfft(x) * ~gap, len(x))  # the note has lost its harmonic at 1000 Hz
+        self.assertLess(np.abs(fill.fill(x, x)).max(), 1e-9)  # no holes
+        self.assertLess(np.abs(fill.fill(x, y, fill.Settings(strength=0))).max(), 1e-9)
+        out = fill.fill(x, y, fill.Settings(fixed=True))
+        power = np.abs(np.fft.rfft(out)) ** 2
+        self.assertGreater(power[gap].sum() / power.sum(), 0.97)  # only there
+        self.assertGreater(power[np.abs(f - 1000) < 25].sum() / power.sum(), 0.8)  # and it is the harmonic
+        self.assertLess(level(out), level(x - y))  # not louder than what is missing
+        self.assertGreater(level(out), level(x - y) - 20)
+        for k in range(2, 7):  # loud at the start of every note, quiet at the end
+            start = out[k * SR // 2 + 2000 : k * SR // 2 + 6000]
+            end = out[(k + 1) * SR // 2 - 6000 : (k + 1) * SR // 2 - 2000]
+            self.assertGreater(np.sum(start**2), 10 * np.sum(end**2))
 
     def test_attack(self):
         x = np.random.default_rng(0).standard_normal(2 * SR) * 0.1
@@ -99,7 +122,8 @@ class TestSettings(unittest.TestCase):
             write_wav(source, np.stack([tone(440, 1), tone(550, 1)], axis=1), SR)
             target, removed = folder / "new" / "ö.wav", folder / "new" / "ö removed.wav"
             options = ["--method", "still_peaks", "--mix", "50", "--pause=-40", "--low", "200", "--attack", "5",
-                       "--emphasis", "6", "--emphasis-freq", "1800", "--emphasis-q", "2"]
+                       "--emphasis", "-6", "--emphasis-freq", "1800", "--emphasis-q", "2",
+                       "--fill", "80", "--fill-tone", "70"]
             lines = [[source, target, removed, *options], [folder / "no.wav", folder / "a.wav", "", *options],
                      [source, folder / "b.wav", "", *options, "--high", "100"]]
             job = folder / "job.txt"

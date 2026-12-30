@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(DeStaticer VERSION 0.5.0 LANGUAGES C CXX)
+project(DeStaticer VERSION 0.7.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -7,11 +7,13 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
-add_library(engine STATIC Network.cpp Cleaner.cpp Cleaner96.cpp)
+add_library(engine STATIC Network.cpp Cleaner.cpp Cleaner96.cpp Fill.cpp)
 target_include_directories(engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 set_target_properties(engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_executable(try_engine try_engine.cpp)
 target_link_libraries(try_engine PRIVATE engine)
+add_executable(try_fill try_fill.cpp)
+target_link_libraries(try_fill PRIVATE engine)
 
 # JUCE is downloaded, unless you give a folder with -DJUCE_FOLDER=...
 set(JUCE_FOLDER "" CACHE PATH "Folder with JUCE 9.0.7")

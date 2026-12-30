@@ -49,7 +49,8 @@ A VST3 plugin for mono and stereo, at 48 or 96 kHz. It is tested on Windows. To 
 | **Attack** | Lets the first 0 to 50 ms of every note through without reduction, static included. It needs a clear pick: it found 39 of 41 notes in the test riffs, but only about half in chords and leads. |
 | **Pause threshold** | The white line in the level meter. Sound this much quieter than the music (-30 dB at first) is cleaned, but not learnt from. Move it up if your pauses are noisy, and down if very quiet playing is taken for a pause. |
 | **Low / High limit** | The two lines in the picture. Nothing is reduced below and above them. |
-| **Emphasis** | Makes one area up to 10 dB louder before the network and exactly as much quieter after it, so the network finds more there. Drag the dot for frequency and gain, use the mouse wheel for Q, and double-click to switch it off. It turns red and shows **CLIP** when the louder sound goes over 0 dB. The warning goes out after 2 seconds of sound without clipping. |
+| **Emphasis** | Makes one area up to 16 dB louder before the network and exactly as much quieter after it, so the network finds more there. Below 0 dB it is the other way round: the network gets this area quieter and removes less of a resonance there. Drag the dot for frequency and gain, use the mouse wheel for Q, and double-click to switch it off. It turns red and shows **CLIP** when the louder sound goes over 0 dB. The warning goes out after 2 seconds of sound without clipping. |
+| **Fill holes with harmonics** | Fills what the reduction took away with harmonics of the music itself, see below. The arrow opens its settings. |
 | **Freeze** | Keeps the reduction as the curve shows it, as a fixed EQ. It is saved with the project. Mode has no effect on it. |
 | **Delta** | You hear only what is removed. It is not saved, so nobody renders with it by accident. |
 | **Export...** | Turns the frozen reduction into a normal EQ, see below. |
@@ -58,7 +59,33 @@ The curve at the top shows the typical reduction of the last 3 seconds: it was s
 
 **Freeze** is best for resonances (95% removed on `chords1_resonance`, 71% without it). Like every fixed EQ it also cuts notes that run into it: on `lead1_mixed` the music lost was 18.7 dB instead of 1.9. For tones, use less Strength.
 
-**Emphasis** helps with resonances, if it is narrow and in the right place. In the test files, 10 dB with Q 12 at the strongest static removed 67% of the resonances instead of 57%, and 1.5 dB of music instead of 0.5. For tones it did more harm than good (error -21.3 dB instead of -29.9), and also for clean music. With `clean.py` and `combined` it was 72% instead of 59%, but 2.5 dB of music instead of 0.6. So use it only where you hear a resonance that stays, and listen to Delta. CLIP is a warning only: the plugin calculates with 32-bit float, so nothing is really cut off. With Freeze on, emphasis changes nothing.
+**Emphasis** helps with resonances, if it is narrow and in the right place. In the test files, 10 dB with Q 12 at the strongest static removed 67% of the resonances instead of 57%, and 1.5 dB of music instead of 0.5. For tones it did more harm than good (error -21.3 dB instead of -29.9), and also for clean music. With `clean.py` and `combined` it was 72% instead of 59%, but 2.5 dB of music instead of 0.6. More than 10 dB was not better: 16 dB removed 64% and 2.1 dB of music. So use it only where you hear a resonance that stays, and listen to Delta.
+
+Negative emphasis makes the network leave a resonance alone: with -16 dB and Q 4 it removed 31% instead of 57%. It hardly changes what happens to tones, and it does not protect clean music. Strength and the Low / High limits are better for that. CLIP is a warning only: the plugin calculates with 32-bit float, so nothing is really cut off. With Freeze on, emphasis changes nothing.
+
+**Fill holes with harmonics** saturates a copy of the cleaned sound like a tape machine and a transformer. The copy gets much deeper holes first, so no static is left in it. Only the new harmonics that fall into the holes are added, as much as the hole is deep. They follow the music around the hole and always stay below it.
+
+| Setting | What it does |
+|---|---|
+| **Amount** | How much is filled in. Less Strength also means less fill. |
+| **Drive** | How dense the harmonics are, not how loud. |
+| **Tone** | 0% is dark (transformer), 100% is bright (tape). |
+| **Memory** | Magnetic hysteresis, core flux, bias shift and self-erasure |
+| **Smooth** | Rounds off peaks of a few milliseconds. The fill still follows the music. |
+| **Width** | 0% fills exactly the holes, more also next to them. |
+| **Playback / Rendering** | Light is ADAA only, High adds 2x and Highest 4x oversampling. The delay is the same. |
+| **Listen to fill** | You hear only the fill. It is not saved. |
+
+On average over the 24 test files with static, with the normal settings:
+
+| | Live | Live, filled | Frozen | Frozen, filled |
+|---|---|---|---|---|
+| Distance from the clean music in the holes | 3.5 dB | 3.2 dB | 6.5 dB | 5.0 dB |
+| Music lost | 1.2 dB | 1.0 dB | 9.5 dB | 6.4 dB |
+| Static removed | 60% | 56% | 70% | 63% |
+| Error | -23.2 dB | -23.1 dB | -15.5 dB | -16.1 dB |
+
+So it is worth most with Freeze, where the holes are deep. "Static removed" gets lower because it counts everything that is louder than the clean music, also the fill. The fill does not stand still like static: how alike its spectrum stays for about a second is 0.67 to 0.72 (the music that belongs there 0.66 to 0.67, a steady tone 1.00). Its short peaks are lower than in the missing music. Nobody has compared it by ear in a careful test yet. An equalizer from Export does not fill anything.
 
 **Export** finds up to 3 dips of at least 3 dB, shown as a white line:
 
@@ -68,10 +95,10 @@ The curve at the top shows the typical reduction of the last 3 seconds: it was s
 
 **Good to know**
 
-- The delay is 64 ms (65 ms at 96 kHz). The DAW corrects it, but it is too much for playing live.
-- It uses about 14% of one core of an Intel Xeon Silver 4216 per channel, and twice as much for 2 seconds after a change of mode.
+- The delay is 142 ms, also without the fill. The DAW corrects it, but it is too much for playing live.
+- It uses about 14% of one core of an Intel Xeon Silver 4216 per channel, and twice as much for 2 seconds after a change of mode. The fill needs 3 to 5% more.
 - At other sample rates the sound passes through unchanged, and the window says so.
-- Older projects open with the same settings, with two exceptions. **Mix** (up to 0.2.1) is gone and counts as 100%. If a project *automates* Mode, check it: "Gentle" can become "Gentler", because the list is longer now.
+- Until version 1.0, an update may change or reset settings in older projects.
 
 ## Clean files
 
@@ -95,6 +122,7 @@ The results go to the folder `cleaned`, or the one after `-o`. Files with the sa
 | `--pause -40` | The pause threshold (-60 to -10) |
 | `--low 200 --high 8000`, `--attack 20` | As in the plugin |
 | `--emphasis 10 --emphasis-freq 1800 --emphasis-q 12` | As in the plugin |
+| `--fill 100` | Fills the holes, as in the plugin. Also `--fill-drive`, `--fill-tone`, `--fill-memory`, `--fill-smooth` and `--fill-width`. |
 | `--freeze` | The typical reduction of the whole file as a fixed EQ |
 | `--listen-removed` | Also writes what was removed. If you hear music in it, the correction is too strong. |
 
@@ -108,7 +136,7 @@ WAV files with any sample rate work, and stereo stays stereo. The result is a 32
 
 **Use:** select items and run the action.
 
-1. It reads the settings of the De-Staticer on the take or track. Normal becomes `combined`, Gentle `gentle` and Gentler `gentler`. You can change everything in the window that opens.
+1. It reads the settings of the De-Staticer on the take or track. Normal becomes `combined`, Gentle `gentle` and Gentler `gentler`. You can change everything in the window that opens. For the fill, write its six settings with spaces between them, or "n".
 2. The files are cleaned in the background.
 3. Every item gets the result as a new take. One undo removes everything. The plugin is switched off for the whole track, so nothing is cleaned twice.
 
@@ -122,6 +150,7 @@ WAV files with any sample rate work, and stereo stays stereo. The result is a 32
 |---|---|
 | `still_peaks.py` | **Still peaks.** Finds tones that are always there and subtracts them. Finds frequencies that are too loud under many different notes and turns them down. |
 | `neural.py`, `train.py` | **The networks.** They remember every frequency, so they can learn what "always there" means. All have the same structure and only 25,700 numbers. They differ in their training. |
+| `fill.py` | **The fill.** Harmonics of the music for the holes. |
 | `eemd.py` | **EEMD.** Splits the audio into layers and changes the stillest one. It did not work. |
 | `make_test_audio.py`, `measure.py` | The test audio, and the score. |
 | `hard_audio.py` | Harder audio, only for training. |
@@ -224,7 +253,7 @@ To score another tool, process the files in `test_audio/` at 48 kHz and save the
 
 For the next Claude (or person). The trained networks are in the repo, so you need no graphics card and no training.
 
-Version 0.5.0 was built on Windows 11 with Visual Studio 2022 Build Tools (MSVC 19.44) and CMake 4.5, and passed steps 4 and 5. The user runs it in Reaper. It has not been built on Linux since the new window of 0.2.0.
+Version 0.7.0 was built on Windows 11 with Visual Studio 2022 Build Tools (MSVC 19.44) and CMake 4.5, and passed steps 4 and 5. The user runs it in Reaper. It has not been built on Linux since the new window of 0.2.0.
 
 All commands are for PowerShell, in the folder of the repo.
 
@@ -264,7 +293,7 @@ cmake --build plugin/build --config Release --parallel
 - Always build `Release`. `Debug` is probably too slow.
 - On Linux, leave out `-A x64` and the runtime.
 
-You get the plugin, a **folder** that must stay whole, in `plugin\build\DeStaticer_artefacts\Release\VST3\De-Staticer.vst3`, and the program for step 4, `plugin\build\Release\try_engine.exe`.
+You get the plugin, a **folder** that must stay whole, in `plugin\build\DeStaticer_artefacts\Release\VST3\De-Staticer.vst3`, and the programs for step 4, `try_engine.exe` and `try_fill.exe` in `plugin\build\Release`.
 
 ### Step 4: check the engine
 
@@ -272,6 +301,7 @@ You get the plugin, a **folder** that must stay whole, in `plugin\build\DeStatic
 cmd /c "setup.bat < nul"
 .venv\Scripts\python make_test_audio.py
 .venv\Scripts\python plugin\check_engine.py plugin\build\Release\try_engine.exe
+.venv\Scripts\python plugin\check_fill.py plugin\build\Release\try_fill.exe
 ```
 
 | Line in the output | Expected | Must be |
@@ -311,10 +341,10 @@ The script does not judge the load, so look at it yourself.
 
 Close the DAW and copy the whole folder `De-Staticer.vst3` to `C:\Program Files\Common Files\VST3` (needs administrator rights). Check with the user:
 
-- [ ] The window opens and says "Working. Delay: 64 ms" at 48 kHz. At 44.1 kHz it says "Not working", and the sound passes through unchanged.
+- [ ] The window opens and says "Working. Delay: 142 ms" at 48 kHz. At 44.1 kHz it says "Not working", and the sound passes through unchanged.
 - [ ] The track stays in time with the others, also with Bypass on.
 - [ ] All controls work without clicks.
-- [ ] After saving and opening the project all settings are back, also a frozen reduction, except Delta.
+- [ ] After saving and opening the project all settings are back, also a frozen reduction, except Delta and Listen to fill.
 - [ ] It works on a mono and on a stereo track.
 
 **Measure it in the DAW.** Render these files from `test_audio\` at Strength 100% and Pause threshold -30 dB, each from its start, as 32-bit float WAV at 48 kHz with the same name, into an empty folder. Then run `.venv\Scripts\python measure.py that_folder`. It also says that 27 files are missing, which is fine. Expected, removed / error:
@@ -346,15 +376,16 @@ Close the DAW and copy the whole folder `De-Staticer.vst3` to `C:\Program Files\
 | `Cleaner.h/.cpp`, `Cleaner96.h/.cpp` | Clean one channel at 48 and at 96 kHz (with a 48 kHz copy). |
 | `Reduction.h`, `Transients.h` | What is taken away, and the start of notes for Attack. |
 | `Emphasis.h` | The equalizer before the network and its exact opposite after it. |
-| `Plugin.cpp`, `Pictures.h` | The JUCE part: settings, window, heatmap, level meter and emphasis. |
+| `Fill.h/.cpp` | The fill: the same as `fill.py`, live. |
+| `Plugin.cpp`, `Pictures.h` | The JUCE part: settings, window, heatmap, level meter, emphasis and fill. |
 | `Dips.h`, `ProQ.h`, `Reaper.h` | Find the dips for Export, write the Pro-Q 4 preset, add an equalizer in Reaper. |
 | `network.bin`, `gentle.bin`, `gentler.bin` | The three networks, built into the plugin. `export_weights.py` writes them after a new training. |
-| `try_engine.cpp`, `check_engine.py`, `check_plugin.py` | The checks of steps 4 and 5. |
+| `try_engine.cpp`, `check_engine.py`, `try_fill.cpp`, `check_fill.py`, `check_plugin.py` | The checks of steps 4 and 5. |
 
 For Reaper, `reaper/run_job.py` runs `clean.py` in the background, and `plugin_settings.py` reads the frozen reduction from the data of the plugin.
 
-- **Do not change** the plugin codes (`Dstc`, `Dst1`), the names of the settings (`bypass`, `listen`, `mode`, `strength`, `pause`, `low`, `high`, `attack`, `freeze`, `emphasis_gain`, `emphasis_frequency`, `emphasis_q`) or the order in `getStateInformation`. Saved projects need them. New settings go at the end. The old place of `mix` must stay.
-- `limits()`, `typical_reduction()`, `attack_gate()` and `emphasize()` in `clean.py` do the same as `setRange()`, `Reduction::learnt()`, `Transients.h` and `Emphasis.h`. Change them together.
+- **Do not change** the plugin codes (`Dstc`, `Dst1`). The names of the settings and the order in `getStateInformation` may change until version 1.0, but then also change `plugin_settings.py`, the Reaper script and `test_settings.py`. From 1.0 on, saved projects need them.
+- `limits()`, `typical_reduction()`, `attack_gate()` and `emphasize()` in `clean.py` do the same as `setRange()`, `Reduction::learnt()`, `Transients.h` and `Emphasis.h`, and `fill.py` does the same as `Fill.cpp`. Change them together.
 - Ask the user before you commit or push. Do not commit `plugin/build/`.
 - JUCE has its own licence (AGPL or commercial), which matters if you share the plugin. The plugin is not signed, so Windows may warn about it.
 
@@ -448,6 +479,12 @@ Why this is needed: on 6 real songs that are kept out of the training, the prese
 3. `python train.py bigger_gentler --minutes 120`, then `gentler_v2` and `gentler_live_v2` with 90 minutes each, one after the other. `bigger_gentler_live` only makes sense if `bigger_gentler` is clearly better. This needs about 20 GB of memory on the graphics card.
 
 Why not bigger still: in the plugin, one channel of the present networks takes 14% of a processor core. This size takes 28%, and 48 channels with a memory of 64 would take 55%, so stereo would be too slow (Intel Xeon Silver 4216). The plugin cannot load the bigger size yet: the sizes in `Network.h` are fixed.
+
+**How the saturation of the fill works**
+
+- The usual tape model (Jiles-Atherton) needs a solver and [16x oversampling](https://ccrma.stanford.edu/~jatin/420/tape/TapeModel_DAFx.pdf). `fill.py` uses "play operators" (the Prandtl-Ishlinskii model): cheap, and always stable.
+- ADAA (anti-aliasing with antiderivatives) was made for curves without memory. With memory, [the memory must be anti-aliased too](https://www.mdpi.com/2076-3417/10/1/20). For play operators with the curve x / sqrt(1 + x²), the integral between two samples is exact, without dividing by a tiny step.
+- Aliasing at full drive with a loud tone of 1245 / 4186 / 7902 Hz: -78 / -56 / -49 dB with 2x and ADAA, and -68 / -37 / -32 dB with 2x alone.
 
 **Good next steps**
 

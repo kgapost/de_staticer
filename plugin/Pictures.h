@@ -367,7 +367,7 @@ public:
             tooLoud = warning > 0 ? juce::jmax (tooLoud, over) : over;
             warning = 2 * 30;
         }
-        else if (bell.gain <= 0.0f)
+        else if (! bell.isOn())
             warning = 0;
         else if (peak > 0.001f)  // -60 dB
             warning = juce::jmax (0, warning - 1);
@@ -379,16 +379,16 @@ public:
         g.fillAll (colours::surface);
         const auto area = plotArea();
         const Bell bell { (float) gain.getValue(), (float) frequency.getValue(), (float) q.getValue() };
-        const bool on = bell.gain > 0.0f, red = warning > 0;
+        const bool on = bell.isOn(), red = warning > 0;
         g.setFont (12.0f);
-        for (int db : { 0, 5, 10 })
+        for (int db : { -16, -8, 0, 8, 16 })
         {
             const float y = toY ((float) db);
             g.setColour (colours::grid);
             g.drawHorizontalLine ((int) y, area.getX(), area.getRight());
             g.setColour (colours::quiet);
-            if (db != 5)
-                g.drawText (db == 0 ? "0 dB" : "+10", 0, (int) y - 7, margin - 5, 14, juce::Justification::centredRight);
+            if (db % 16 == 0)
+                g.drawText (db == 0 ? "0 dB" : db > 0 ? "+16" : "-16", 0, (int) y - 7, margin - 5, 14, juce::Justification::centredRight);
         }
         g.setColour (colours::grid);
         for (float f : { 100.0f, 300.0f, 1000.0f, 3000.0f, 10000.0f })
@@ -398,8 +398,8 @@ public:
         for (float x = area.getX(); x <= area.getRight(); x += 1.0f)
             x == area.getX() ? line.startNewSubPath (x, toY (bell.at (toFrequency (x)))) : line.lineTo (x, toY (bell.at (toFrequency (x))));
         auto fill = line;
-        fill.lineTo (area.getBottomRight());
-        fill.lineTo (area.getBottomLeft());
+        fill.lineTo (area.getRight(), toY (0.0f));
+        fill.lineTo (area.getX(), toY (0.0f));
         fill.closeSubPath();
         const auto colour = red ? colours::red : on ? colours::amber : colours::quiet;
         g.setColour (colour.withAlpha (0.25f));
@@ -410,8 +410,8 @@ public:
         g.fillEllipse (juce::Rectangle<float> (11.0f, 11.0f).withCentre ({ toX (bell.frequency), toY (bell.gain) }));
 
         g.setFont (13.0f);
-        g.drawText (on ? "Emphasis:  +" + juce::String (bell.gain, 1) + " dB at " + hertz (bell.frequency) + ",  Q " + juce::String (bell.q, 1)
-                       : "Emphasis is off.  Drag the dot up, use the wheel for Q",
+        g.drawText (on ? "Emphasis:  " + juce::String (bell.gain > 0.0f ? "+" : "") + juce::String (bell.gain, 1) + " dB at " + hertz (bell.frequency) + ",  Q " + juce::String (bell.q, 1)
+                       : "Emphasis is off.  Drag the dot up or down, use the wheel for Q",
                     margin, 3, getWidth() - margin - 200, 18, juce::Justification::centredLeft);
         if (red)
         {
@@ -437,7 +437,7 @@ public:
         const auto area = plotArea();
         const auto p = e.position - grabbed;
         sideways.move (toFrequency (p.x));
-        upwards.move (juce::jlimit (0.0f, 10.0f, 10.0f * (area.getBottom() - p.y) / area.getHeight()));
+        upwards.move (juce::jlimit (-most, most, most * 2.0f * (area.getCentreY() - p.y) / area.getHeight()));
     }
     void mouseUp (const juce::MouseEvent&) override
     {
@@ -461,7 +461,7 @@ public:
 
 private:
     static constexpr int margin = 42;  // like in the picture above
-    static constexpr float lowest = 30.0f, highest = 20000.0f;
+    static constexpr float lowest = 30.0f, highest = 20000.0f, most = 16.0f;  // most: of the gain, in dB
 
     juce::Rectangle<float> plotArea() const
     {
@@ -472,7 +472,7 @@ private:
     {
         return lowest * std::pow (highest / lowest, juce::jlimit (0.0f, 1.0f, (x - plotArea().getX()) / plotArea().getWidth()));
     }
-    float toY (float db) const { return plotArea().getBottom() - plotArea().getHeight() * db / 10.0f; }
+    float toY (float db) const { return plotArea().getCentreY() - plotArea().getHeight() * db / (2.0f * most); }
 
     juce::Slider &frequency, &gain, &q;
     SliderDrag sideways, upwards;

@@ -10,6 +10,7 @@
     python clean.py song.wav --low 200 --high 8000   only reduce between 200 Hz and 8 kHz
     python clean.py song.wav --attack 20        the start of every note passes without reduction
     python clean.py song.wav --emphasis 6 --emphasis-freq 1800   listen harder around 1.8 kHz
+    python clean.py song.wav --fill 100         fill the holes with harmonics of the music
     python clean.py song.wav --freeze           one fixed EQ: the typical reduction of the file
     python clean.py song.wav --listen-removed   also writes cleaned/song_removed.wav
 
@@ -30,11 +31,13 @@ with the same length and sample rate.
 import argparse
 import sys
 import time
+from dataclasses import replace
 from math import gcd
 from pathlib import Path
 
 import numpy as np
 
+import fill
 import plugin_settings
 from wav import read_channels, write_wav
 
@@ -148,7 +151,7 @@ def fixed_eq(x, reduction, strength, low, high):
 
 
 def emphasize(x, gain, freq, q, back=False):
-    """Make the area around freq louder (gain in dB), or exactly as much quieter with back.
+    """Make the area around freq louder (gain in dB, quieter below 0), or exactly as much quieter with back.
 
     The same bell as in plugin/Emphasis.h, for one channel at 48 kHz.
     """
@@ -201,11 +204,12 @@ def attack_gate(x, sr, attack):
 
 
 def clean_channel(x, sr, method, model=None, strength=1, pause_db=PAUSE_DB, low=30, high=20000,
-                  freeze=False, frozen=None, emphasis=(0, 1000, 1)):
+                  freeze=False, frozen=None, emphasis=(0, 1000, 1), filling=None):
     """Clean one channel of any sample rate.
 
     freeze applies the typical reduction of the whole file as a fixed EQ. frozen is such an EQ
     from the plugin, in dB. Then the method does not matter. emphasis is gain (dB), frequency and Q.
+    filling is a fill.Settings: the holes are filled with harmonics of the music.
     """
     original = resample(x, sr, SR)
     before = y = emphasize(original, *emphasis)
@@ -217,11 +221,14 @@ def clean_channel(x, sr, method, model=None, strength=1, pause_db=PAUSE_DB, low=
             y = run_network(y, model, pause_db)
         if freeze:
             frozen = typical_reduction(before, y, pause_db)
-    if frozen is None:
+    fixed = frozen is not None
+    if not fixed:
         y = soften(before, y, strength, low, high)
     else:
         y = fixed_eq(before, frozen, strength, low, high)
     y = emphasize(y, *emphasis, back=True)
+    if filling is not None:
+        y = y + fill.fill(original, y, replace(filling, strength=100 * strength, fixed=fixed))
     if sr == SR:
         return y
     # Only the change is converted back, so everything else stays exactly as it was.
@@ -237,8 +244,10 @@ def clean_file(path, target, removed, args, model):
     if args.frozen:
         curves = plugin_settings.frozen_reduction(args.frozen)
         curves = [curves[min(c, len(curves) - 1)] for c in range(x.shape[1])]
+    filling = fill.Settings(args.fill, args.fill_drive, args.fill_tone, args.fill_memory, args.fill_smooth, args.fill_width,
+                            quality=4) if args.fill > 0 else None
     y = np.stack([clean_channel(c, sr, args.method, model, args.strength / 100, args.pause, args.low, args.high,
-                                args.freeze, curve, (args.emphasis, args.emphasis_freq, args.emphasis_q))
+                                args.freeze, curve, (args.emphasis, args.emphasis_freq, args.emphasis_q), filling)
                   for c, curve in zip(x.T, curves)], axis=1)
     y = x + args.mix / 100 * attack_gate(x, sr, args.attack)[:, None] * (y - x)
     write_wav(target, y, sr)
@@ -285,11 +294,18 @@ def add_settings(parser):
     parser.add_argument("--attack", type=float, default=0, metavar="MS",
                         help="the start of every note passes without reduction for this long (0 to 50, default: 0)")
     parser.add_argument("--emphasis", type=float, default=0, metavar="DB",
-                        help="make one area louder before the network, and as much quieter after it (0 to 10, default: 0)")
+                        help="make one area louder before the network, and as much quieter after it, or the opposite below 0 (-16 to 16, default: 0)")
     parser.add_argument("--emphasis-freq", type=float, default=1000, metavar="HZ",
                         help="the middle of this area (30 to 20000, default: 1000)")
     parser.add_argument("--emphasis-q", type=float, default=1, metavar="Q",
                         help="how narrow it is (0.3 to 20, default: 1)")
+    parser.add_argument("--fill", type=float, default=0, metavar="PERCENT",
+                        help="fill the holes with harmonics of the music, never louder than the music around them (default: 0)")
+    for name, normal, text in (("drive", 50, "how dense the harmonics are"), ("tone", 50, "0 is dark, 100 is bright"),
+                               ("memory", 50, "how much the tape and the transformer remember"),
+                               ("smooth", 50, "how much short peaks are rounded off"),
+                               ("width", 0, "0 fills exactly the holes, more also next to them")):
+        parser.add_argument(f"--fill-{name}", type=float, default=normal, metavar="PERCENT", help=f"{text} (default: {normal})")
     parser.add_argument("--freeze", action="store_true",
                         help="apply the typical reduction of the whole file as a fixed EQ")
     parser.add_argument("--frozen", type=Path, metavar="FILE",
@@ -305,8 +321,10 @@ def check_settings(parser, args):
         parser.error("--low and --high must be between 30 and 20000, and --low must not be above --high")
     if not 0 <= args.attack <= 50:
         parser.error("--attack must be between 0 and 50")
-    if not (0 <= args.emphasis <= 10 and 30 <= args.emphasis_freq <= 20000 and 0.3 <= args.emphasis_q <= 20):
-        parser.error("--emphasis must be between 0 and 10, --emphasis-freq between 30 and 20000, and --emphasis-q between 0.3 and 20")
+    if not all(0 <= v <= 100 for v in (args.fill, args.fill_drive, args.fill_tone, args.fill_memory, args.fill_smooth, args.fill_width)):
+        parser.error("--fill and its settings must be between 0 and 100")
+    if not (-16 <= args.emphasis <= 16 and 30 <= args.emphasis_freq <= 20000 and 0.3 <= args.emphasis_q <= 20):
+        parser.error("--emphasis must be between -16 and 16, --emphasis-freq between 30 and 20000, and --emphasis-q between 0.3 and 20")
 
 
 def main():
