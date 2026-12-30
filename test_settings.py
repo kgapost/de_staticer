@@ -28,9 +28,9 @@ def level(x):
     return 20 * np.log10(np.sqrt(np.mean(x[SR // 2 : -SR // 2] ** 2)) + 1e-12)
 
 
-def plugin_state(gains, freeze=True, mode=1):
+def plugin_state(gains, freeze=True):
     """What getStateInformation() in plugin/Plugin.cpp writes, somewhere in the data of a DAW."""
-    state = plugin_settings.SETTINGS.pack(False, 100, 80, mode, -30, 200, 8000, 10, freeze)
+    state = plugin_settings.FROZEN[:-1] + struct.pack("<?", freeze)
     for channel in gains:
         state += struct.pack("<?", True) + np.asarray(channel, "<f4").tobytes()
     return b"\x01\x00some header\x00\x01" + state + b"\x00the end"
@@ -56,13 +56,19 @@ class TestSettings(unittest.TestCase):
 
     def test_emphasis(self):
         x = tone(1000) + tone(3000)
-        np.testing.assert_array_equal(clean.emphasize(x, 0, 1000, 1), x)
-        louder = clean.emphasize(x, 10, 3000, 8)
+        np.testing.assert_array_equal(clean.emphasize(x, [("bell", 0, 1000, 1)]), x)
+        bell, low, high = ("bell", 10, 3000, 8), ("low shelf", 10, 1700, 0.7), ("high shelf", 10, 1700, 0.7)
+        louder = clean.emphasize(x, [bell])
         self.assertLess(level(louder - tone(1000) - 10**0.5 * tone(3000)), -35)
-        self.assertLess(level(clean.emphasize(louder, 10, 3000, 8, back=True) - x), -120)
-        self.assertLess(level(clean.emphasize(x, -16, 3000, 8) - clean.emphasize(x, 16, 3000, 8, back=True)), -120)
-        for gain in (16, -16):
-            y = clean.clean_channel(x, SR, "still_peaks", strength=0, emphasis=(gain, 3000, 8))
+        self.assertLess(level(clean.emphasize(x, [("bell", -16, 3000, 8)]) - clean.emphasize(x, [("bell", 16, 3000, 8)], back=True)), -120)
+        far = tone(50) + tone(15000)
+        for band, expected in ((low, 10**0.5 * tone(50) + tone(15000)), (high, tone(50) + 10**0.5 * tone(15000))):
+            self.assertLess(level(clean.emphasize(far, [band]) - expected), -30)
+            half = clean.emphasize(tone(1700), [band])  # a shelf does half of its gain at its frequency
+            self.assertAlmostEqual(level(half) - level(tone(1700)), 5, delta=0.05)
+        for bands in ([bell], [low, bell, ("bell", -16, 400, 2), high], [("high shelf", -16, 8000, 2)]):
+            self.assertLess(level(clean.emphasize(clean.emphasize(x, bands), bands, back=True) - x), -120)
+            y = clean.clean_channel(x, SR, "still_peaks", strength=0, emphasis=bands)
             self.assertLess(level(y - x), -120)
 
     def test_fill(self):
@@ -81,6 +87,14 @@ class TestSettings(unittest.TestCase):
         self.assertGreater(power[np.abs(f - 1000) < 25].sum() / power.sum(), 0.8)  # and it is the harmonic
         self.assertLess(level(out), level(x - y))  # not louder than what is missing
         self.assertGreater(level(out), level(x - y) - 20)
+        left, right, again = (fill.fill(x, y, fill.Settings(fixed=True, movement=100, channel=c)) for c in (0, 1, 0))
+        np.testing.assert_array_equal(left, again)  # it moves in the same way every time
+        self.assertGreater(level(left - right), level(left) - 20)
+        self.assertAlmostEqual(level(left), level(out), delta=1.5)
+        more = fill.fill(x, y, fill.Settings(drive=200, fixed=True))
+        self.assertGreater(level(more), level(out) + 20)  # loud enough to be heard over the music
+        power = np.abs(np.fft.rfft(more)) ** 2
+        self.assertGreater(power[gap].sum() / power.sum(), 0.97)
         for k in range(2, 7):  # loud at the start of every note, quiet at the end
             start = out[k * SR // 2 + 2000 : k * SR // 2 + 6000]
             end = out[(k + 1) * SR // 2 - 6000 : (k + 1) * SR // 2 - 2000]
@@ -105,7 +119,7 @@ class TestSettings(unittest.TestCase):
         gains[0, 128], gains[1, 200] = 0.1, 0.5
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "state"
-            for data in (plugin_state(gains), plugin_state(gains, mode=2), base64.b64encode(plugin_state(gains))):
+            for data in (plugin_state(gains), base64.b64encode(plugin_state(gains))):
                 path.write_bytes(data)
                 left, right = plugin_settings.frozen_reduction(path)
                 self.assertAlmostEqual(left[128], 20, places=4)
@@ -123,8 +137,9 @@ class TestSettings(unittest.TestCase):
             write_wav(source, np.stack([tone(440, 1), tone(550, 1)], axis=1), SR)
             target, removed = folder / "new" / "ö.wav", folder / "new" / "ö removed.wav"
             options = ["--method", "still_peaks", "--mix", "50", "--pause=-40", "--low", "200", "--attack", "5",
-                       "--emphasis", "-6", "--emphasis-freq", "1800", "--emphasis-q", "2",
-                       "--fill-drive", "50", "--fill-amount", "80", "--fill-tone", "70", "--fill-lows", "-3"]
+                       "--emphasis-bell", "-6", "1800", "2", "--emphasis-bell", "3", "400", "1",
+                       "--emphasis-low-shelf", "-2.5", "120", "0.7", "--emphasis-high-shelf", "0", "8000", "0.7",
+                       "--fill-drive", "150", "--fill-amount", "80", "--fill-tone", "70", "--fill-lows", "-3", "--fill-movement", "120"]
             lines = [[source, target, removed, *options], [folder / "no.wav", folder / "a.wav", "", *options],
                      [source, folder / "b.wav", "", *options, "--high", "100"]]
             job = folder / "job.txt"

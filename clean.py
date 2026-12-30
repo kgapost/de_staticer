@@ -9,7 +9,7 @@
     python clean.py song.wav --pause -40        only much quieter moments count as a pause
     python clean.py song.wav --low 200 --high 8000   only reduce between 200 Hz and 8 kHz
     python clean.py song.wav --attack 20        the start of every note passes without reduction
-    python clean.py song.wav --emphasis 6 --emphasis-freq 1800   listen harder around 1.8 kHz
+    python clean.py song.wav --emphasis-bell 6 1800 2   listen harder around 1.8 kHz (dB, Hz, Q)
     python clean.py song.wav --fill-drive 50    fill the holes with harmonics of the music
     python clean.py song.wav --freeze           one fixed EQ: the typical reduction of the file
     python clean.py song.wav --listen-removed   also writes cleaned/song_removed.wav
@@ -150,19 +150,34 @@ def fixed_eq(x, reduction, strength, low, high):
     return to_audio(to_spectrum(torch.from_numpy(np.asarray(x, float))[None]) * torch.from_numpy(gain), len(x))[0].numpy()
 
 
-def emphasize(x, gain, freq, q, back=False):
-    """Make the area around freq louder (gain in dB, quieter below 0), or exactly as much quieter with back.
+def band_filter(kind, gain, freq, q):
+    """One band of the emphasis: a "low shelf", "bell" or "high shelf". Returns three numbers for the way in and three for the way back."""
+    a, w = 10 ** (gain / 40), 2 * np.pi * freq / SR
+    c, alpha = np.cos(w), np.sin(w) / (2 * q)
+    if kind == "bell":
+        return (1 + alpha * a, -2 * c, 1 - alpha * a), (1 + alpha / a, -2 * c, 1 - alpha / a)
+    way, slope = 1 if kind == "low shelf" else -1, 2 * np.sqrt(a) * alpha
+    up, down = a + 1 - way * (a - 1) * c, a + 1 + way * (a - 1) * c
+    return ((a * (up + slope), way * 2 * a * (a - 1 - way * (a + 1) * c), a * (up - slope)),
+            (down + slope, way * -2 * (a - 1 + way * (a + 1) * c), down - slope))
 
-    The same bell as in plugin/Emphasis.h, for one channel at 48 kHz.
+
+def emphasize(x, bands, back=False):
+    """Make some areas louder or quieter, or do exactly the opposite with back.
+
+    bands: a list of (kind, gain in dB, frequency, Q). The same as plugin/Emphasis.h, for one channel at
+    48 kHz: change both together.
     """
-    if gain == 0 or len(x) == 0:
+    bands = [b for b in bands if b[1] != 0]
+    if not bands or len(x) == 0:
         return x
     size = 2 ** int(np.ceil(np.log2(len(x) + 4 * SR)))  # some silence at the end, so it does not wrap around
-    a, w = 10 ** (gain / 40), 2 * np.pi * freq / SR
     z = np.exp(-2j * np.pi * np.fft.rfftfreq(size))
-    alpha = np.sin(w) / (2 * q)
-    louder, normal = (1 + part - 2 * np.cos(w) * z + (1 - part) * z**2 for part in (alpha * a, alpha / a))
-    return np.fft.irfft(np.fft.rfft(x, size) * (normal / louder if back else louder / normal), size)[: len(x)]
+    curve = 1
+    for band in bands:
+        louder, normal = (first + second * z + third * z**2 for first, second, third in band_filter(*band))
+        curve = curve * louder / normal
+    return np.fft.irfft(np.fft.rfft(x, size) * (1 / curve if back else curve), size)[: len(x)]
 
 
 def attack_gate(x, sr, attack):
@@ -204,15 +219,15 @@ def attack_gate(x, sr, attack):
 
 
 def clean_channel(x, sr, method, model=None, strength=1, pause_db=PAUSE_DB, low=30, high=20000,
-                  freeze=False, frozen=None, emphasis=(0, 1000, 1), filling=None):
+                  freeze=False, frozen=None, emphasis=(), filling=None):
     """Clean one channel of any sample rate.
 
     freeze applies the typical reduction of the whole file as a fixed EQ. frozen is such an EQ
-    from the plugin, in dB. Then the method does not matter. emphasis is gain (dB), frequency and Q.
+    from the plugin, in dB. Then the method does not matter. emphasis: the bands for emphasize().
     filling is a fill.Settings: the holes are filled with harmonics of the music.
     """
     original = resample(x, sr, SR)
-    before = y = emphasize(original, *emphasis)
+    before = y = emphasize(original, emphasis)
     if frozen is None:
         if method in ("combined", "live", "gentle", "still_peaks"):
             from still_peaks import clean_up
@@ -226,7 +241,7 @@ def clean_channel(x, sr, method, model=None, strength=1, pause_db=PAUSE_DB, low=
         y = soften(before, y, strength, low, high)
     else:
         y = fixed_eq(before, frozen, strength, low, high)
-    y = emphasize(y, *emphasis, back=True)
+    y = emphasize(y, emphasis, back=True)
     if filling is not None:
         y = y + fill.fill(original, y, replace(filling, strength=100 * strength, fixed=fixed))
     if sr == SR:
@@ -245,15 +260,20 @@ def clean_file(path, target, removed, args, model):
         curves = plugin_settings.frozen_reduction(args.frozen)
         curves = [curves[min(c, len(curves) - 1)] for c in range(x.shape[1])]
     filling = fill.Settings(args.fill_amount, args.fill_drive, args.fill_tone, args.fill_memory, args.fill_smooth, args.fill_width,
-                            args.fill_lows, quality=4) if args.fill_drive > 0 else None
+                            args.fill_lows, quality=4, movement=args.fill_movement) if args.fill_drive > 0 else None
     y = np.stack([clean_channel(c, sr, args.method, model, args.strength / 100, args.pause, args.low, args.high,
-                                args.freeze, curve, (args.emphasis, args.emphasis_freq, args.emphasis_q), filling)
-                  for c, curve in zip(x.T, curves)], axis=1)
+                                args.freeze, curve, emphasis_bands(args), filling and replace(filling, channel=number))
+                  for number, (c, curve) in enumerate(zip(x.T, curves))], axis=1)
     y = x + args.mix / 100 * attack_gate(x, sr, args.attack)[:, None] * (y - x)
     write_wav(target, y, sr)
     if removed:
         write_wav(removed, x - y, sr)
     return len(x) / sr, x.shape[1]
+
+
+def emphasis_bands(args):
+    shelves = (("low shelf", args.emphasis_low_shelf), ("high shelf", args.emphasis_high_shelf))
+    return [("bell", *b) for b in args.emphasis_bell or []] + [(kind, *b) for kind, b in shelves if b]
 
 
 def load_model(method):
@@ -293,17 +313,18 @@ def add_settings(parser):
                         help="reduce nothing above this frequency (default: 20000 = no limit)")
     parser.add_argument("--attack", type=float, default=0, metavar="MS",
                         help="the start of every note passes without reduction for this long (0 to 50, default: 0)")
-    parser.add_argument("--emphasis", type=float, default=0, metavar="DB",
-                        help="make one area louder before the network, and as much quieter after it, or the opposite below 0 (-16 to 16, default: 0)")
-    parser.add_argument("--emphasis-freq", type=float, default=1000, metavar="HZ",
-                        help="the middle of this area (30 to 20000, default: 1000)")
-    parser.add_argument("--emphasis-q", type=float, default=1, metavar="Q",
-                        help="how narrow it is (0.3 to 20, default: 1)")
-    for name, normal, text in (("drive", 0, "fill the holes with harmonics of the music: how dense they are, 0 is off"),
-                               ("amount", 100, "how much is filled in, never louder than the music around the holes"), ("tone", 50, "0 is dark, 100 is bright"),
+    three = {"nargs": 3, "type": float, "metavar": ("DB", "HZ", "Q")}
+    parser.add_argument("--emphasis-bell", action="append", **three,
+                        help="make one area louder before the network, and as much quieter after it, or the opposite below 0 dB "
+                             "(-16 to 16 dB, 30 to 20000 Hz, Q 0.3 to 20). Use it again for more bells")
+    parser.add_argument("--emphasis-low-shelf", **three, help="the same for everything below a frequency (Q 0.3 to 2, 0.7 is normal)")
+    parser.add_argument("--emphasis-high-shelf", **three, help="the same for everything above a frequency (Q 0.3 to 2, 0.7 is normal)")
+    for name, normal, text in (("drive", 0, "fill the holes with harmonics of the music: 0 is off, up to 100 they get denser, up to 200 also louder than the music"),
+                               ("amount", 100, "how much is filled in"), ("tone", 50, "0 is dark, 100 is bright"),
                                ("memory", 50, "how much the tape and the transformer remember"),
                                ("smooth", 50, "how much short peaks are rounded off"),
-                               ("width", 0, "0 fills exactly the holes, more also next to them")):
+                               ("width", 0, "0 fills exactly the holes, more also next to them"),
+                               ("movement", 0, "makes the fill live, like a real machine: up to 100 it is subtle, up to 200 clearly audible")):
         parser.add_argument(f"--fill-{name}", type=float, default=normal, metavar="PERCENT", help=f"{text} (default: {normal})")
     parser.add_argument("--fill-lows", type=float, default=0, metavar="DB",
                         help="a very gentle low shelf in front of the saturation of the fill (-8 to 8, default: 0)")
@@ -322,12 +343,16 @@ def check_settings(parser, args):
         parser.error("--low and --high must be between 30 and 20000, and --low must not be above --high")
     if not 0 <= args.attack <= 50:
         parser.error("--attack must be between 0 and 50")
-    if not all(0 <= v <= 100 for v in (args.fill_drive, args.fill_amount, args.fill_tone, args.fill_memory, args.fill_smooth, args.fill_width)):
+    if not (0 <= args.fill_drive <= 200 and 0 <= args.fill_movement <= 200):
+        parser.error("--fill-drive and --fill-movement must be between 0 and 200")
+    if not all(0 <= v <= 100 for v in (args.fill_amount, args.fill_tone, args.fill_memory, args.fill_smooth, args.fill_width)):
         parser.error("the settings of the fill must be between 0 and 100")
     if not -8 <= args.fill_lows <= 8:
         parser.error("--fill-lows must be between -8 and 8")
-    if not (-16 <= args.emphasis <= 16 and 30 <= args.emphasis_freq <= 20000 and 0.3 <= args.emphasis_q <= 20):
-        parser.error("--emphasis must be between -16 and 16, --emphasis-freq between 30 and 20000, and --emphasis-q between 0.3 and 20")
+    for kind, gain, freq, q in emphasis_bands(args):
+        most = 20 if kind == "bell" else 2
+        if not (-16 <= gain <= 16 and 30 <= freq <= 20000 and 0.3 <= q <= most):
+            parser.error(f"the {kind} of the emphasis needs -16 to 16 dB, 30 to 20000 Hz and a Q of 0.3 to {most}, in this order")
 
 
 def main():

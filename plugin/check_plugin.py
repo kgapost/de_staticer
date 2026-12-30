@@ -97,18 +97,25 @@ def main():
     check("3. Frozen: difference after saving and loading (dB)", f"{loaded:.0f}", loaded < -60)
     for rate, sound in ((SR, x), (2 * SR, np.interp(np.arange(2 * len(x)) / 2, np.arange(len(x)), x))):
         still = run(plugin(strength=0), sound, rate)
-        fixed = [run(plugin(strength=0, emphasis_gain_db=g, emphasis_frequency_hz=1000, emphasis_q=4), sound, rate) for g in (16, -16)]
+        fixed = [run(plugin(strength=0, emphasis_low_shelf_gain_db=g, emphasis_bell_1_gain_db=g, emphasis_bell_1_frequency_hz=1000, emphasis_bell_1_q=4,
+                            emphasis_bell_2_gain_db=-g, emphasis_bell_3_gain_db=g, emphasis_high_shelf_gain_db=g), sound, rate) for g in (16, -16)]
         p, moved = plugin(strength=0), []
         run(p, sound[:4800], rate)
         reference = plugin(strength=0)
         run(reference, sound[:4800], rate)
         for i in range(0, 4 * rate, 4800):
-            p.emphasis_gain_db, p.emphasis_frequency_hz, p.emphasis_q = 16 * np.sin(i), 300 + i % 9000, 1 + i / rate
+            p.emphasis_bell_1_gain_db, p.emphasis_bell_1_frequency_hz, p.emphasis_bell_1_q = 16 * np.sin(i), 300 + i % 9000, 1 + i / rate
+            p.emphasis_bell_2_gain_db, p.emphasis_bell_2_frequency_hz = 16 * np.cos(i), 9000 - i % 7000
+            p.emphasis_bell_3_gain_db, p.emphasis_bell_3_frequency_hz = -16 * np.sin(i), 2000 + i % 11000
+            p.emphasis_low_shelf_gain_db, p.emphasis_low_shelf_frequency_hz = 10 * np.cos(i / 2), 60 + i % 500
+            p.emphasis_high_shelf_gain_db, p.emphasis_high_shelf_q = 10 * np.sin(i / 2), 0.4 + i % 3 / 2
             moved.append(run(p, sound[i : i + 4800], rate, False) - run(reference, sound[i : i + 4800], rate, False))
         a, b = max(level(f - still) for f in fixed) - level(sound), level(np.concatenate(moved)) - level(sound)
         check(f"4. Emphasis +16 and -16 dB / moving, at Strength 0 and {rate} Hz: difference (dB)", f"{a:.0f} / {b:.0f}", max(a, b) < -90)
-    louder = level(run(plugin(emphasis_gain_db=10, emphasis_frequency_hz=1800, emphasis_q=2), x) - run(plugin(), x)) - level(x)
-    check("4. Emphasis changes what the network does (dB)", f"{louder:.0f}", louder > -80)
+    normal = run(plugin(), x)
+    for name in ("low_shelf", "bell_1", "bell_2", "bell_3", "high_shelf"):
+        louder = level(run(plugin(**{f"emphasis_{name}_gain_db": 10}), x) - normal) - level(x)
+        check(f"4. The {name.replace('_', ' ')} changes what the network does (dB)", f"{louder:.0f}", louder > -80)
 
     for rate, sound in ((SR, x), (2 * SR, np.interp(np.arange(2 * len(x)) / 2, np.arange(len(x)), x))):
         normal = run(plugin(), sound, rate)
@@ -117,24 +124,34 @@ def main():
         end = slice(rate, -rate)
         apart, size = level((filled - normal - alone)[end]) - level(sound), level(alone[end]) - level(sound)
         check(f"5. The fill at {rate} Hz: level / what else changes (dB)", f"{size:.0f} / {apart:.0f}", size > -60 and apart < -100)
+        full, most = (level(run(plugin(fill_drive=d, listen_to_fill=True), sound, rate)[end]) for d in (100, 200))
+        check(f"5. How much louder 200 % drive is than 100 % at {rate} Hz (dB)", f"{most - full:.1f}", 20 < most - full < 28)
         for text, settings in (("Strength 0", {"strength": 0}), ("Bypass", {"bypass": True})):
             nothing = run(plugin(fill_drive=50, **settings), sound, rate) - sound.astype(np.float32)
             check(f"5. {text} at {rate} Hz: difference from the input (dB)", f"{level(nothing[end]):.0f}", level(nothing[end]) < -150)
         delta = run(plugin(fill_drive=50, delta=True), sound, rate) - run(plugin(delta=True), sound, rate)
         check(f"5. The fill in Delta at {rate} Hz (dB)", f"{level(delta[end]):.0f}", level(delta[end]) < -150)
-    p, parts = plugin(), []
+    for movement in (100, 200):
+        a, b = (plugin(fill_drive=100, listen_to_fill=True, fill_movement=movement) for _ in range(2))
+        stereo = a(np.stack([x, x]).astype(np.float32), SR, buffer_size=480)
+        apart, same = level((stereo[0] - stereo[1])[SR:-SR]) - level(stereo[0][SR:-SR]), np.array_equal(stereo[0], run(b, x))
+        check(f"5. Movement {movement} %: difference of left and right (dB) / the same every time", f"{apart:.0f} / {same}", apart > -20 and same)
+    p, parts = plugin(fill_movement=100), []
     run(p, x[:4800])
     for i in range(0, 8 * SR, 4800):  # on, off, and other qualities all the time
         p.fill_drive, p.fill_quality_for_playback = 50 * (i % 14400 != 0), ("Light", "High", "Highest")[i // 19200 % 3]
         parts.append(run(p, x[i : i + 4800], reset=False))
     jumps = np.abs(np.diff(np.concatenate(parts))).max() / np.abs(np.diff(x)).max()
     check("5. Largest step while it is switched, compared to the input", f"{jumps:.2f}", jumps < 1.05)
-    settings = dict(fill_amount=80, fill_drive=70, fill_tone=20, fill_memory=90, fill_smooth=10, fill_width=30, fill_low_shelf_db=-5,
+    settings = dict(emphasis_low_shelf_gain_db=3, emphasis_low_shelf_frequency_hz=200, emphasis_low_shelf_q=1.5, emphasis_bell_1_gain_db=-4,
+                    emphasis_bell_2_gain_db=5, emphasis_bell_2_q=9, emphasis_bell_3_gain_db=7, emphasis_bell_3_frequency_hz=3000,
+                    emphasis_high_shelf_gain_db=-16, emphasis_high_shelf_frequency_hz=5000,
+                    fill_amount=80, fill_drive=170, fill_tone=20, fill_memory=90, fill_smooth=10, fill_width=30, fill_low_shelf_db=-5, fill_movement=130,
                     fill_quality_for_playback="Light", fill_quality_for_rendering="High", freeze=True)
     p, again = plugin(**settings), plugin()
     run(p, x[: 2 * SR])
     again.raw_state = p.raw_state
-    kept = all(getattr(again, name) == getattr(p, name) for name in settings)
+    kept = all(getattr(again, name) == getattr(p, name) and getattr(p, name) != getattr(plugin(), name) for name in settings)
     check("5. Saved and loaded", kept, kept)
     if not good:
         sys.exit("The plugin does not do what its controls say.")

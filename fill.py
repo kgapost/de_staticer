@@ -9,7 +9,9 @@
    lows louder or quieter. This needs no opposite later, because step 4 decides how loud the fill is.
 3. The copy is saturated by a tape and a transformer, see saturate().
 4. Only what falls into the holes is kept. It follows the loudness of the music around the hole and
-   never exceeds it. Short peaks and standing tones are turned down.
+   stays below it, up to 100 % drive. Above that it gets louder, until it is heard over the music.
+   Short peaks and standing tones are turned down.
+5. "movement" makes it live, like a real machine that is never quite the same, see Movement.
 
 plugin/Fill.h does exactly the same. Change both together.
 """
@@ -30,16 +32,19 @@ BACK = 9  # frames
 AHEAD = 96  # samples: 2 ms, to see short peaks before they come
 SHELF = 24.0  # dB: how much less above 10 kHz gets into the saturation
 FADE = 10  # percent: below this drive the fill also gets quieter, down to nothing at 0
+DENSER, LOUDER = 12.0, 24.0  # dB: what 200 % drive adds to 100 %, before and after the saturation
 LOWS = 300  # Hz: where the low shelf in front of the saturation does half of its gain
 LIFT = 6.0  # dB: how much louder than next to the hole the harmonics may be made
-SAFE = 0.8  # the fill stays 1 dB below the music around the hole
+SAFE = 0.8  # up to 100 % drive the fill stays 1 dB below the music around the hole
 EXPAND = 0.35  # how much more the fill moves than the music
 STEADY = 12.0  # dB: how much a standing tone is turned down
+DELAY = 2 * WINDOW - HOP + LATE + AHEAD  # of the plugin
+TAPS = 32  # for reading between two samples
 
 
 @dataclass
 class Settings:
-    """All in percent except lows (dB) and quality, which is 1, 2 or 4 times the sample rate."""
+    """All in percent except lows (dB) and quality, which is 1, 2 or 4 times the sample rate. Drive goes up to 200."""
     amount: float = 100
     drive: float = 50
     tone: float = 50
@@ -50,6 +55,8 @@ class Settings:
     quality: int = 2
     strength: float = 100  # of the reduction that made the holes
     fixed: bool = False  # a frozen reduction also cuts loud notes, so it may be filled more
+    movement: float = 0  # up to 200
+    channel: int = 0  # 0 is left, 1 is right: they move differently
 
 
 def shape():
@@ -151,7 +158,94 @@ def average_curve(a, b, share):
     return (1 - share) * a / ra + share * (a + b) / (ra + rb)
 
 
-def saturate(x, rate, drive, tone, memory):
+def chance(place, seed):
+    """A random number from -1 to 1 for every whole number. Always the same one, also in C++."""
+    h = (np.asarray(place, np.int64) & 0xFFFFFFFF).astype(np.uint32) * np.uint32(0x9E3779B1) ^ np.uint32(seed * 0x85EBCA6B & 0xFFFFFFFF)
+    h = (h ^ h >> np.uint32(15)) * np.uint32(0x2C1B3C6D)
+    h = (h ^ h >> np.uint32(12)) * np.uint32(0x297A2D39)
+    return (h ^ h >> np.uint32(15)) / 2.0**31 - 1
+
+
+def wander(x, seed):
+    """A smooth random walk between -1 and 1 that gets a new direction at every whole x, and faster small ones on top."""
+    def smooth(x, seed):
+        n = np.floor(x)
+        part = x - n
+        a, b = chance(n, seed), chance(n + 1, seed)
+        return a + (b - a) * part * part * (3 - 2 * part)
+    x = np.atleast_1d(np.asarray(x, float))
+    return (smooth(x, seed) + 0.5 * smooth(2.7 * x, seed + 100)) / 1.5
+
+
+class Movement:
+    """What is never quite the same in a real machine. 100 % is subtle, 200 % is far too much.
+
+    1. Flutter: the tape does not run evenly. Most of it is the same for left and right, but a small part
+       is not. This turns the highs against each other, and hardly the lows.
+    2. The highs breathe: the tape does not always touch the head equally well.
+    3. Grain: noise in the holes that follows the envelope of the music, so there is none without music.
+    4. The bias drifts, so the harmonics slowly change their colour.
+    5. Left and right are not built exactly alike: drive, bias and highs differ a bit.
+
+    All of it depends only on the time, so the same place in the song always sounds the same.
+    Every size is given for 100 % and 200 %. The largest possible values are meant, usual is a third.
+    """
+    def __init__(self, amount, channel):
+        self.amount, self.channel = amount, channel
+        self.side = -1 if channel else 1
+
+    def size(self, normal, most):
+        return normal * self.amount if self.amount <= 1 else normal * (most / normal) ** (self.amount - 1)
+
+    def delay(self, t):
+        """How much later the fill comes, in samples. It may be up to 80 samples earlier. t is in seconds."""
+        wow, flutter, own = (SR / 1000 * self.size(*ms) for ms in ((0.15, 6), (0.02, 2), (0.06, 1)))
+        return (max(0, wow + flutter + own - (AHEAD - TAPS // 2)) + wow * wander(0.7 * t, 1) + flutter * wander(6 * t, 2)
+                + own * wander(1.5 * t, 10 + self.channel))
+
+    def breath(self, t, high):
+        """In dB, times x frequencies. high: 0 at 200 Hz, 1 at 8 kHz. Three areas move on their own."""
+        low, middle, top = (wander(1.7 * t, 20 + 2 * i + self.channel)[:, None] for i in range(3))
+        place = 2 * high
+        move = low * np.maximum(0, 1 - place) + middle * (1 - np.abs(place - 1)) + top * np.maximum(0, place - 1)
+        most = self.size(4, 18) * (0.25 + 0.75 * high)
+        # the last part keeps the average loudness
+        return most * move + self.side * self.size(0.5, 3) * high - 0.0158 * most**2
+
+    def bias(self, t):
+        return self.size(0.4, 2) * wander(0.35 * t, 30 + self.channel) + self.side * self.size(0.05, 0.3)
+
+    def trim(self):
+        return 10 ** (self.side * self.size(0.7, 4) / 20)
+
+    def grain(self, count, high):
+        """Random numbers for every time and frequency, with more in the highs."""
+        place = np.arange(count)[:, None] * 2 * BINS + 2 * np.arange(BINS)
+        noise = chance(place, 40 + self.channel) + 1j * chance(place + 1, 40 + self.channel)
+        # sqrt(1.5) makes the numbers 1 on average. 2: random windows do not add up like those of a sound.
+        return self.size(0.045, 0.8) * 10 ** (-6 * (1 - high) / 20) * np.sqrt(1.5) * 2 * noise
+
+
+def envelope(x):
+    """The loudness of the music at every moment. It rises within 1 ms and falls within 20 ms."""
+    up, down = (1 - np.exp(-1 / (t * SR)) for t in (0.001, 0.02))
+    follow = lambda old, new: old + (up if new > old else down) * (new - old)
+    return np.sqrt(np.array(list(accumulate((x**2).tolist(), follow, initial=0.0))[1:]))
+
+
+def read_between(x, places):
+    """The sound at places between the samples, with a long filter that is flat to 20 kHz."""
+    whole = np.floor(places).astype(np.int64)
+    part = places - whole
+    padded = np.pad(x, (1, 1))
+    out = np.zeros(len(places))
+    for tap in range(1 - TAPS // 2, TAPS // 2 + 1):
+        r = np.clip((tap - part) / (TAPS // 2), -1, 1)
+        out += padded[np.clip(whole + tap + 1, 0, len(x) + 1)] * np.sinc(tap - part) * np.i0(8 * np.sqrt(1 - r * r))
+    return out / np.i0(8)
+
+
+def saturate(x, rate, drive, tone, memory, shift=None, trim=1):
     """Tape for the highs and the transients, transformer for the lows. x has a loudness of LOUDNESS.
 
     The memories:
@@ -160,12 +254,16 @@ def saturate(x, rate, drive, tone, memory):
     - Core flux: the transformer saturates by the integral of the sound, so the lows come first.
     - Bias shift: loud passages move the middle of the curve, which adds even harmonics.
     - Self-erasure: loud highs make the highs on the tape quieter for a moment.
+    shift moves the bias further, for every sample of x. trim changes the drive.
     """
-    x = x * 10 ** ((-12 + 30 * drive) / 20) / LOUDNESS
+    x = x * 10 ** ((-12 + 30 * min(drive, 1) + DENSER * max(drive - 1, 0)) / 20) / LOUDNESS * trim
     part = int(0.2 * SR) * (rate // SR)  # all parts are calculated at once, each with some time to settle
     count = -(-len(x) // part)
-    x = np.pad(x, (part, count * part - len(x)))
-    rows = np.lib.stride_tricks.sliding_window_view(x, 2 * part)[::part].T  # samples x parts
+    def cut(x):
+        return np.lib.stride_tricks.sliding_window_view(np.pad(x, (part, count * part - len(x))), 2 * part)[::part].T
+
+    rows = cut(x)  # samples x parts
+    shifts = np.zeros((2 * part, 1)) if shift is None else cut(shift)
     out = np.zeros((part, rows.shape[1]))
 
     def pole(f):
@@ -190,7 +288,7 @@ def saturate(x, rate, drive, tone, memory):
     for i in range(2 * part):
         v = rows[i]
         level += slow * (np.abs(v) - level)
-        bias = 0.5 * memory * level
+        bias = (0.5 * memory + shifts[i]) * level
 
         # Tape: the highs are lifted before and lowered after it, like on a real machine.
         low1 += tape_low * (v - low1)
@@ -219,19 +317,19 @@ def saturate(x, rate, drive, tone, memory):
 
 
 def round_peaks(x, amount):
-    """Turn down what is louder for 4 ms than in the last 30 ms, by up to 12 dB."""
+    """How much to turn down what is louder for 4 ms than in the last 30 ms, by up to 12 dB."""
     power = np.cumsum(np.pad(x**2, (AHEAD + 1, AHEAD)))
     short = np.maximum(0, power[2 * AHEAD :] - power[: -2 * AHEAD])[: len(x)] / (2 * AHEAD)
     speed = 1 - np.exp(-1 / (0.03 * SR))
     usual = np.array(list(accumulate(short.tolist(), lambda old, new: old + speed * (new - old), initial=0.0))[1:])
-    return x * np.clip((usual + 1e-14) / (short + 1e-14), 1 / 16, 1) ** (amount / 2)
+    return np.clip((usual + 1e-14) / (short + 1e-14), 1 / 16, 1) ** (amount / 2)
 
 
 def fill(before, after, s=Settings(), details=None):
     length = len(before)
     amount, drive, tone, memory, smooth, width, strength = (
         v / 100 for v in (s.amount, s.drive, s.tone, s.memory, s.smooth, s.width, s.strength))
-    amount *= min(1, s.drive / FADE)
+    amount *= min(1, s.drive / FADE) * 10 ** (LOUDER * max(drive - 1, 0) / 20)
     if length == 0 or strength <= 0 or drive <= 0 or not np.any(after):
         return np.zeros(length)
     old, new = spectrum_of(before), spectrum_of(after)
@@ -261,11 +359,16 @@ def fill(before, after, s=Settings(), details=None):
     copy = sound_of(new * deeper * shelf, length)
 
     # 3. Its harmonics. The second transform comes LATE samples too late, like in the plugin.
-    rich = saturate(upsample(copy, s.quality), SR * s.quality, drive, tone, memory)
+    move, shift, trim = Movement(s.movement / 100, s.channel) if s.movement > 0 else None, None, 1
+    if move:
+        grid = np.arange(count + 1)
+        shift = np.interp(np.arange(length * s.quality) / (HOP * s.quality), grid, move.bias(grid * HOP / SR))
+        trim = move.trim()
+    rich = saturate(upsample(copy, s.quality), SR * s.quality, drive, tone, memory, shift, trim)
     rich = spectrum_of(np.pad(rich, (LATE * s.quality, 0)), s.quality)[:count]
     rich = np.pad(rich, ((0, count - len(rich)), (0, 0)))
 
-    # 4. How loud: like the music around the hole, without its short peaks, and never louder.
+    # 4. How loud: like the music around the hole, without its short peaks. More drive is added at the end.
     near = np.maximum(4, 0.12 * bins)
     root = 0.5 if s.fixed else 0.1
     around = level_around(power + 1e-9, solid, near, root)
@@ -301,4 +404,17 @@ def fill(before, after, s=Settings(), details=None):
             out[k] *= 10 ** (-STEADY / 20 * np.clip(1 - moving / 6, 0, 1))
     if details is not None:
         details.update(hole=hole, around=around, volume=volume, rich=rich, out=out)
-    return amount * round_peaks(sound_of(out / volume, length + LATE)[LATE:], smooth)
+    if not move:
+        x = sound_of(out / volume, length + LATE)[LATE:]
+        return amount * x * round_peaks(x, smooth)
+
+    # 6. The movement. The grain gets its loudness from the music at every moment, and its colour from the holes.
+    x = sound_of(out / volume * 10 ** (move.breath(np.arange(count) * HOP / SR, high) / 20), length + LATE)[LATE:]
+    colour = hole * np.sqrt(target / (power.sum(axis=1)[:, None] + 0.01)) * WINDOW / 2
+    grain = sound_of(move.grain(count, high) * colour, length + LATE)[LATE:] * envelope(after)
+    if details is not None:
+        details.update(grain=grain, still=x)
+    x = x + grain
+    grid = np.arange(count + 2) * HOP - DELAY % HOP
+    places = np.arange(length) - np.interp(np.arange(length), grid, move.delay(grid / SR))
+    return amount * read_between(x, places) * round_peaks(x, smooth)

@@ -5,8 +5,11 @@
 #include "Reduction.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <functional>
 #include <optional>
+#include <utility>
 
 namespace colours
 {
@@ -51,22 +54,39 @@ inline float xToHertz (juce::Rectangle<float> area, float x)
     return lowestHertz * std::pow (highestHertz / lowestHertz, juce::jlimit (0.0f, 1.0f, (x - area.getX()) / area.getWidth()));
 }
 
-// The emphasis: a bell on top of the heatmap ("area"), 0 dB in the middle. The dot can be moved with the mouse.
-// It turns red when the sound gets louder than 0 dB.
+// The settings of one band of the emphasis. Never shown: they connect the picture to the settings.
+struct BandSliders { juce::Slider gain, frequency, q; };
+
+// The emphasis on top of the heatmap ("area"), 0 dB in the middle: the curve of all bands together, and
+// a dot for every band that can be moved with the mouse. It turns red when the sound gets louder than 0 dB.
 class EmphasisCurve
 {
 public:
-    EmphasisCurve (juce::Slider& f, juce::Slider& g, juce::Slider& width) : frequency (f), gain (g), q (width) {}
+    static constexpr int count = (int) std::tuple_size<Bands>::value;
+    static juce::String letter (int band) { return juce::StringArray { "L", "1", "2", "3", "H" }[band]; }
+    static juce::String name (int band) { return juce::StringArray { "Low shelf", "Bell 1", "Bell 2", "Bell 3", "High shelf" }[band]; }
+
+    explicit EmphasisCurve (std::array<BandSliders, count>& s) : sliders (s) {}
+    BandSliders& of (int band) { return sliders[(size_t) band]; }
+    int marked = -1;  // the band whose little window is open
+
+    Bands settings() const
+    {
+        auto bands = normalBands();
+        for (size_t b = 0; b < bands.size(); ++b)
+            bands[b] = { bands[b].kind, (float) sliders[b].gain.getValue(), (float) sliders[b].frequency.getValue(), (float) sliders[b].q.getValue() };
+        return bands;
+    }
 
     // Takes the highest peak since the last call. Call it 30 times per second. The warning stays until
     // 2 seconds of sound were not too loud. Silence and a stopped DAW do not count, because they do
     // not show that it is fine now.
     void update (float peak)
     {
-        const auto bell = settings();
-        if (! (bell == judged))
+        const auto bands = settings();
+        if (! (bands == judged))
         {
-            judged = bell;
+            judged = bands;
             tooLoud = 0.0f;
         }
         if (peak > 1.0f)
@@ -75,7 +95,7 @@ public:
             tooLoud = warning > 0 ? juce::jmax (tooLoud, over) : over;
             warning = 2 * 30;
         }
-        else if (! bell.isOn())
+        else if (! isOn (bands))
             warning = 0;
         else if (peak > 0.001f)  // -60 dB
             warning = juce::jmax (0, warning - 1);
@@ -83,24 +103,23 @@ public:
 
     bool isTooLoud() const { return warning > 0; }
     juce::String warningText() const { return tooLoud > 0.0f ? "CLIP: " + juce::String (tooLoud, 1) + " dB over" : juce::String ("CLIP: checking"); }
-    juce::String text() const
-    {
-        const auto bell = settings();
-        return bell.isOn() ? "Emphasis:  " + juce::String (bell.gain > 0.0f ? "+" : "") + juce::String (bell.gain, 1) + " dB at "
-                                 + hertz (bell.frequency) + ",  Q " + juce::String (bell.q, 1)
-                           : juce::String ("Emphasis is off.  Drag the dot up or down");
-    }
-    // Also for the title of the sliders, so that one sees what belongs together.
-    juce::Colour colour() const { return isTooLoud() ? colours::red : settings().isOn() ? colours::amber : colours::text; }
+    juce::Colour colour() const { return isTooLoud() ? colours::red : isOn (settings()) ? colours::amber : colours::text; }
 
     void paint (juce::Graphics& g, juce::Rectangle<float> area) const
     {
-        const auto bell = settings();
-        const bool on = bell.isOn();
+        const juce::Graphics::ScopedSaveState keepFont (g);
+        const auto bands = settings();
+        const bool on = isOn (bands);
+        std::array<BandFilter, count> filters;
+        for (size_t b = 0; b < bands.size(); ++b)
+            filters[b] = BandFilter (bands[b], 48000.0);
         juce::Path line;
         for (float x = area.getX(); x <= area.getRight(); x += 1.0f)
         {
-            const float y = toY (area, bell.at (xToHertz (area, x)));
+            float db = 0.0f;
+            for (const auto& f : filters)
+                db += f.at (xToHertz (area, x));
+            const float y = juce::jlimit (area.getY(), area.getBottom(), toY (area, db));  // together they can be more than 16 dB
             x == area.getX() ? line.startNewSubPath (x, y) : line.lineTo (x, y);
         }
         if (on)
@@ -117,23 +136,37 @@ public:
         g.strokePath (line, juce::PathStrokeType (on ? 4.0f : 3.0f));
         g.setColour (colour().withAlpha (on ? 1.0f : 0.45f));
         g.strokePath (line, juce::PathStrokeType (on ? 2.0f : 1.0f));
-        const auto place = juce::Rectangle<float> (11.0f, 11.0f).withCentre (dot (area));
-        g.setColour (colours::surface);
-        g.fillEllipse (place.expanded (2.0f));
-        g.setColour (colours::text);
-        if (on)
-            g.fillEllipse (place);
-        else
-            g.drawEllipse (place.reduced (1.0f), 2.0f);
+        g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+        for (int b = 0; b < count; ++b)
+            if (b != marked)
+                paintDot (g, area, b, bands[(size_t) b].isOn());
+        if (marked >= 0)
+            paintDot (g, area, marked, bands[(size_t) marked].isOn());  // on top of the others
     }
 
-    bool isOnDot (juce::Rectangle<float> area, juce::Point<float> mouse) const { return mouse.getDistanceFrom (dot (area)) <= 14.0f; }
-    bool isMoving() const { return upwards.slider != nullptr; }
-    void start (juce::Rectangle<float> area, juce::Point<float> mouse)
+    // The dot under the mouse, or -1.
+    int dotAt (juce::Rectangle<float> area, juce::Point<float> mouse, float reach = 14.0f) const
     {
-        grabbed = mouse - dot (area);
-        sideways.start (frequency);
-        upwards.start (gain);
+        int nearest = -1;
+        float least = reach;
+        for (int i = 0; i < count; ++i)
+        {
+            const int b = (juce::jmax (0, marked) + i) % count;  // the marked one first, for dots on top of each other
+            const float distance = mouse.getDistanceFrom (dot (area, b));
+            if (distance < least)
+            {
+                nearest = b;
+                least = distance;
+            }
+        }
+        return nearest;
+    }
+    bool isMoving() const { return upwards.slider != nullptr; }
+    void start (juce::Rectangle<float> area, juce::Point<float> mouse, int band)
+    {
+        grabbed = mouse - dot (area, band);
+        sideways.start (sliders[(size_t) band].frequency);
+        upwards.start (sliders[(size_t) band].gain);
     }
     void move (juce::Rectangle<float> area, juce::Point<float> mouse)
     {
@@ -146,17 +179,36 @@ public:
         sideways.stop();
         upwards.stop();
     }
-    void switchOff() { set (gain, 0.0); }
-    void turnWheel (float up) { set (q, q.getValue() * std::pow (2.0, (double) up)); }
+    juce::Point<float> dot (juce::Rectangle<float> area, int band) const
+    {
+        const auto& s = sliders[(size_t) band];
+        return { hertzToX (area, (float) s.frequency.getValue()), toY (area, (float) s.gain.getValue()) };
+    }
+    void switchOff (int band) { set (sliders[(size_t) band].gain, 0.0); }
+    void turnWheel (int band, float up)
+    {
+        auto& q = sliders[(size_t) band].q;
+        set (q, q.getValue() * std::pow (2.0, (double) up));
+    }
 
 private:
     static constexpr float most = 16.0f, edge = 8.0f;  // of the gain in dB, and the pixels above and below that
 
-    Bell settings() const { return { (float) gain.getValue(), (float) frequency.getValue(), (float) q.getValue() }; }
     static float toY (juce::Rectangle<float> area, float db) { return area.getCentreY() - (area.getHeight() / 2.0f - edge) * db / most; }
-    juce::Point<float> dot (juce::Rectangle<float> area) const
+    void paintDot (juce::Graphics& g, juce::Rectangle<float> area, int band, bool on) const
     {
-        return { hertzToX (area, (float) frequency.getValue()), toY (area, (float) gain.getValue()) };
+        const auto place = juce::Rectangle<float> (15.0f, 15.0f).withCentre (dot (area, band));
+        g.setColour (band == marked ? juce::Colours::white : colours::surface);
+        g.fillEllipse (place.expanded (2.0f));
+        g.setColour (on ? colour() : colours::surface);
+        g.fillEllipse (place);
+        if (! on)
+        {
+            g.setColour (colours::quiet);
+            g.drawEllipse (place.reduced (0.5f), 1.0f);
+        }
+        g.setColour (on ? colours::surface : colours::text);
+        g.drawText (letter (band), place, juce::Justification::centred, false);
     }
     static void set (juce::Slider& slider, double value)
     {
@@ -166,12 +218,222 @@ private:
         once.stop();
     }
 
-    juce::Slider &frequency, &gain, &q;
+    std::array<BandSliders, count>& sliders;
     SliderDrag sideways, upwards;
     juce::Point<float> grabbed;
-    Bell judged;  // the settings that the warning is about
+    Bands judged = normalBands();  // the settings that the warning is about
     float tooLoud = 0.0f;
     int warning = 0;
+};
+
+// A number that can be dragged up and down, turned with the mouse wheel, or typed after a double-click.
+class NumberField final : public juce::Label
+{
+public:
+    explicit NumberField (std::function<juce::String (double)> f) : format (std::move (f))
+    {
+        setEditable (false, true, false);
+        setJustificationType (juce::Justification::centred);
+        setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+        setTooltip ("Drag it up or down (slower with Shift), use the mouse wheel, or double-click it to type.");
+    }
+    void follow (juce::Slider& s)
+    {
+        if (slider != &s)
+            hideEditor (true);
+        slider = &s;
+        refresh();
+    }
+    void refresh()
+    {
+        if (slider != nullptr && ! isBeingEdited())
+            setText (format (slider->getValue()), juce::dontSendNotification);
+    }
+    bool isInUse() const { return isBeingEdited() || drag.slider != nullptr; }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.setColour (colours::grid.brighter (isMouseOver() || isInUse() ? 0.25f : 0.0f));
+        g.fillRoundedRectangle (getLocalBounds().toFloat(), 3.0f);
+        if (isBeingEdited())
+            return;
+        g.setColour (juce::Colours::white);
+        g.setFont (13.0f);
+        g.drawText (getText(), getLocalBounds(), juce::Justification::centred, false);
+    }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (slider == nullptr || isBeingEdited())
+            return;
+        drag.start (*slider);
+        place = slider->valueToProportionOfLength (slider->getValue());
+        last = e.position;
+    }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        const auto way = e.position - last;
+        last = e.position;
+        turn ((way.x - way.y) / (e.mods.isShiftDown() ? 2000.0 : 250.0));
+    }
+    void mouseUp (const juce::MouseEvent&) override { drag.stop(); }
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& wheel) override
+    {
+        if (slider == nullptr || isInUse())
+            return;
+        drag.start (*slider);
+        place = slider->valueToProportionOfLength (slider->getValue());
+        turn ((wheel.isReversed ? -wheel.deltaY : wheel.deltaY) * 0.1);
+        drag.stop();
+    }
+
+protected:
+    void textWasEdited() override
+    {
+        const auto text = getText().replaceCharacter (',', '.');
+        if (slider != nullptr && text.containsAnyOf ("0123456789"))  // "1.8k" is 1800
+        {
+            drag.start (*slider);
+            drag.move (text.retainCharacters ("-0123456789.").getDoubleValue() * (text.containsIgnoreCase ("k") ? 1000.0 : 1.0));
+            drag.stop();
+        }
+    }
+    void editorAboutToBeHidden (juce::TextEditor* e) override
+    {
+        juce::Label::editorAboutToBeHidden (e);
+        repaint();
+    }
+
+private:
+    void turn (double way)
+    {
+        place = juce::jlimit (0.0, 1.0, place + way);
+        drag.move (slider->proportionOfLengthToValue (place));
+        refresh();
+    }
+
+    std::function<juce::String (double)> format;
+    juce::Slider* slider = nullptr;
+    SliderDrag drag;
+    double place = 0.0;  // of the value in its range, 0 to 1. Kept here, because the slider rounds it.
+    juce::Point<float> last;
+};
+
+// Click it to hear only one area, and again to stop. Or hold it, and it stops when you let go.
+class Ear final : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    Ear() { setTooltip ("Hear only this area of the sound that comes in (with Delta: of what is removed). Click to switch it on or off, or hold it."); }
+    std::function<void (bool)> onSwitch;
+    void setOn (bool now)
+    {
+        if (std::exchange (on, now) != now)
+            repaint();
+    }
+    void paint (juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat();
+        g.setColour (on ? colours::blue : colours::grid.brighter (isMouseOver() ? 0.25f : 0.0f));
+        g.fillRoundedRectangle (area, 3.0f);
+        juce::Path outside, inside;  // drawn in a square of 24
+        outside.startNewSubPath (6.5f, 10.0f);
+        outside.cubicTo (6.5f, 5.5f, 9.2f, 2.8f, 12.8f, 2.8f);
+        outside.cubicTo (16.6f, 2.8f, 19.2f, 5.6f, 19.2f, 9.2f);
+        outside.cubicTo (19.2f, 13.2f, 15.6f, 14.0f, 15.0f, 17.2f);
+        outside.cubicTo (14.6f, 19.6f, 13.2f, 21.2f, 11.0f, 21.2f);
+        outside.cubicTo (8.9f, 21.2f, 7.6f, 19.7f, 7.6f, 17.8f);
+        inside.startNewSubPath (9.9f, 10.2f);
+        inside.cubicTo (9.9f, 7.6f, 11.2f, 6.2f, 12.9f, 6.2f);
+        inside.cubicTo (14.7f, 6.2f, 15.8f, 7.5f, 15.8f, 9.2f);
+        inside.cubicTo (15.8f, 11.4f, 12.6f, 11.4f, 12.6f, 14.2f);
+        const float scale = juce::jmin (area.getWidth(), area.getHeight()) / 26.0f;
+        const auto fit = juce::AffineTransform::translation (-12.8f, -12.0f).scaled (scale).translated (area.getCentre());
+        g.setColour (on || isMouseOver() ? juce::Colours::white : colours::text);
+        for (auto* path : { &outside, &inside })
+            g.strokePath (*path, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded), fit);
+    }
+    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { repaint(); }
+    void mouseDown (const juce::MouseEvent&) override
+    {
+        wasOn = on;
+        pressed = juce::Time::getMillisecondCounter();
+        change (true);
+    }
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        if (wasOn || juce::Time::getMillisecondCounter() - pressed > 400)
+            change (false);
+    }
+
+private:
+    void change (bool now)
+    {
+        setOn (now);
+        if (onSwitch != nullptr)
+            onSwitch (now);
+    }
+    bool on = false, wasOn = false;
+    juce::uint32 pressed = 0;
+};
+
+// The little window next to the dot of a band: its numbers, and the ear.
+class BandPanel final : public juce::Component
+{
+public:
+    BandPanel()
+    {
+        for (juce::Component* c : std::initializer_list<juce::Component*> { &frequency, &gain, &q, &ear })
+            addAndMakeVisible (c);
+        setSize (216, 72);
+    }
+    void show (int number, BandSliders& s)
+    {
+        band = number;
+        frequency.follow (s.frequency);
+        gain.follow (s.gain);
+        q.follow (s.q);
+        repaint();
+    }
+    void refresh()
+    {
+        for (auto* f : { &frequency, &gain, &q })
+            f->refresh();
+    }
+    bool isInUse() const { return isMouseOverOrDragging (true) || frequency.isInUse() || gain.isInUse() || q.isInUse(); }
+    void paint (juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced (0.5f);
+        g.setColour (colours::surface.withAlpha (0.88f));
+        g.fillRoundedRectangle (area, 6.0f);
+        g.setColour (colours::quiet);
+        g.drawRoundedRectangle (area, 6.0f, 1.0f);
+        g.setColour (colours::text);
+        g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+        g.drawText (EmphasisCurve::name (band), 10, 6, 150, 20, juce::Justification::centredLeft);
+        g.setColour (colours::quiet);
+        g.setFont (juce::FontOptions (11.0f));
+        for (auto& [field, name] : std::initializer_list<std::pair<const juce::Component*, const char*>> { { &frequency, "Freq" }, { &gain, "Gain" }, { &q, "Q" } })
+            g.drawText (name, field->getBounds().translated (0, 21).withHeight (13), juce::Justification::centred);
+    }
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced (8, 6);
+        ear.setBounds (area.removeFromTop (20).removeFromRight (26));
+        area.removeFromTop (5);
+        auto line = area.removeFromTop (20);
+        const int third = (line.getWidth() - 8) / 3;
+        for (auto* f : { &frequency, &gain, &q })
+        {
+            f->setBounds (line.removeFromLeft (third));
+            line.removeFromLeft (4);
+        }
+    }
+
+    int band = 0;
+    NumberField frequency { [] (double v) { return hertz (v); } },
+                gain { [] (double v) { return juce::String (v > 0.0 ? "+" : "") + juce::String (v, 1) + " dB"; } },
+                q { [] (double v) { return juce::String (v, 2); } };
+    Ear ear;
 };
 
 // Top: the typical reduction, the same that Freeze takes. Below: a heatmap of the last 10 seconds, newest at the top.
@@ -179,9 +441,11 @@ private:
 class ReductionPicture final : public juce::Component
 {
 public:
-    ReductionPicture (std::array<Reduction, 2>& r, juce::Slider& lowSlider, juce::Slider& highSlider, EmphasisCurve& e)
-        : reductions (r), low (lowSlider), high (highSlider), emphasis (e)
+    ReductionPicture (std::array<Reduction, 2>& r, juce::Slider& lowSlider, juce::Slider& highSlider, EmphasisCurve& e, std::atomic<int>& heardBand)
+        : reductions (r), low (lowSlider), high (highSlider), emphasis (e), preview (heardBand)
     {
+        addChildComponent (panel);
+        panel.ear.onSwitch = [this] (bool on) { preview = on ? panel.band : -1; };
         for (size_t c = 0; c < 2; ++c)
             seen[c] = reductions[c].written;
         juce::ColourGradient g;
@@ -193,6 +457,8 @@ public:
             ramp[i] = g.getColourAtPosition ((double) i / (double) (ramp.size() - 1));
         heat.clear (heat.getBounds(), colours::surface);
     }
+
+    ~ReductionPicture() override { preview = -1; }
 
     // Draws a second line: the dips that would be exported to Pro-Q 4, with a dot on every one.
     void setDips (const Resonances& r)
@@ -219,6 +485,7 @@ public:
     void update (int numChannels, bool bypassed, bool isFrozen, float strength)
     {
         frozen = isFrozen;
+        updatePanel();
         updateCurve (bypassed ? 0 : numChannels, strength);
 
         // Count the blocks, not the time: some DAWs calculate many blocks at once.
@@ -341,7 +608,7 @@ public:
             label (high, highX);
 
         paintHeader (g);
-        if (hover >= 0.0f && drag.slider == nullptr && ! overDot && ! emphasis.isMoving())
+        if (hover >= 0.0f && drag.slider == nullptr && overDot < 0 && ! emphasis.isMoving())
         {
             g.setColour (colours::text.withAlpha (0.4f));
             g.drawVerticalLine ((int) hover, both.getY(), both.getBottom());
@@ -352,20 +619,27 @@ public:
     {
         const auto area = curveArea();
         hover = e.position.x >= area.getX() && e.position.x <= area.getRight() ? e.position.x : -1.0f;
-        overDot = emphasis.isOnDot (heatArea(), e.position);
-        setMouseCursor (overDot                          ? juce::MouseCursor::PointingHandCursor
+        overDot = emphasis.dotAt (heatArea(), e.position);
+        nearDot = emphasis.dotAt (heatArea(), e.position, 26.0f);
+        if (nearDot >= 0 && preview < 0)  // while one band is heard, its window stays
+            openPanel (nearDot);
+        setMouseCursor (overDot >= 0                     ? juce::MouseCursor::PointingHandCursor
                         : near (e.position.x) != nullptr ? juce::MouseCursor::LeftRightResizeCursor
                                                          : juce::MouseCursor::NormalCursor);
     }
     void mouseExit (const juce::MouseEvent&) override
     {
         hover = -1.0f;
-        overDot = false;
+        overDot = nearDot = -1;
     }
     void mouseDown (const juce::MouseEvent& e) override
     {
-        if (emphasis.isOnDot (heatArea(), e.position))
-            emphasis.start (heatArea(), e.position);
+        overDot = emphasis.dotAt (heatArea(), e.position);
+        if (overDot >= 0)
+        {
+            openPanel (overDot);
+            emphasis.start (heatArea(), e.position, overDot);
+        }
         else if (auto* s = near (e.position.x))
             drag.start (*s);
     }
@@ -386,8 +660,8 @@ public:
     }
     void mouseDoubleClick (const juce::MouseEvent& e) override  // back to no emphasis or no limit
     {
-        if (emphasis.isOnDot (heatArea(), e.position))
-            emphasis.switchOff();
+        if (const int band = emphasis.dotAt (heatArea(), e.position); band >= 0)
+            emphasis.switchOff (band);
         else if (auto* s = near (e.position.x))
         {
             drag.start (*s);
@@ -395,15 +669,44 @@ public:
             drag.stop();
         }
     }
-    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& wheel) override
     {
-        if (heatArea().contains (e.position))
-            emphasis.turnWheel (wheel.isReversed ? -wheel.deltaY : wheel.deltaY);
+        if (panel.isVisible())
+            emphasis.turnWheel (panel.band, wheel.isReversed ? -wheel.deltaY : wheel.deltaY);
     }
 
 private:
     static constexpr int columns = 960, times = 150, margin = 42;
     static constexpr float range = 30.0f, lowest = lowestHertz, highest = highestHertz;
+
+    void openPanel (int band)
+    {
+        panel.show (band, emphasis.of (band));
+        if (preview >= 0)
+            preview = band;
+        panelRest = 12;
+        updatePanel();
+    }
+    // The little window stays open while the mouse is near its dot or on it, and a moment longer.
+    void updatePanel()
+    {
+        const bool isHeard = preview >= 0;
+        if (nearDot >= 0 || emphasis.isMoving() || isHeard || panel.isInUse())
+            panelRest = 12;
+        else
+            panelRest = juce::jmax (0, panelRest - 1);
+        panel.setVisible (panelRest > 0);
+        emphasis.marked = panelRest > 0 ? panel.band : -1;
+        panel.ear.setOn (isHeard);
+        panel.refresh();
+        if (! panel.isInUse())  // it must not run away from the mouse
+        {
+            const auto dot = emphasis.dot (heatArea(), panel.band).roundToInt();
+            const bool below = dot.y + 14 + panel.getHeight() <= getHeight();
+            panel.setTopLeftPosition (juce::jlimit (0, juce::jmax (0, getWidth() - panel.getWidth()), dot.x - panel.getWidth() / 2),
+                                      below ? dot.y + 14 : dot.y - 14 - panel.getHeight());
+        }
+    }
 
     juce::Rectangle<float> plotArea() const
     {
@@ -427,8 +730,10 @@ private:
     void paintHeader (juce::Graphics& g) const
     {
         juce::String title = frozen ? (approximation.empty() ? "Reduction, frozen" : dipsTitle) : "Reduction, typical of the last 3 seconds";
-        if (overDot || emphasis.isMoving())
-            title = emphasis.text();
+        if (preview >= 0)
+            title = "You hear only the area of: " + EmphasisCurve::name (preview);
+        else if (overDot >= 0 || emphasis.isMoving())
+            title = "Emphasis: drag the dot.  Mouse wheel: Q.  Double-click: off";
         else if (hover >= 0.0f)
         {
             const float f = toFrequency (hover);
@@ -503,6 +808,9 @@ private:
     std::array<Reduction, 2>& reductions;
     juce::Slider &low, &high;
     EmphasisCurve& emphasis;
+    BandPanel panel;
+    std::atomic<int>& preview;  // the band that one hears alone, or -1
+    int panelRest = 0;  // how long the little window stays open
     std::array<unsigned, 2> seen {};
     std::array<float, Reduction::bins> fresh {};
     std::array<float, columns> curve {}, newest {};
@@ -513,7 +821,8 @@ private:
     SliderDrag drag;
     int next = 0, merged = 0;
     float hover = -1.0f;
-    bool frozen = false, overDot = false;
+    bool frozen = false;
+    int overDot = -1, nearDot = -1;  // the band of the dot under the mouse, or near it
 };
 
 // The input level compared to the loudness of the music, with the pause threshold on top of it.

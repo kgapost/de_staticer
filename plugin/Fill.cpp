@@ -1,6 +1,7 @@
 #include "Fill.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <utility>
 
 namespace
@@ -11,11 +12,41 @@ constexpr float loudness = 0.1f;
 constexpr float shelfDb = 24.0f;     // how much less above 10 kHz gets into the saturation
 constexpr float lowsHertz = 300.0f;  // where the low shelf in front of the saturation does half of its gain
 constexpr float lift = 3.98107f;     // 6 dB: how much louder than next to the hole the harmonics may be made
-constexpr float safe = 0.8f;         // the fill stays 1 dB below the music around the hole
+constexpr float safe = 0.8f;         // up to 100 % drive the fill stays 1 dB below the music around the hole
+constexpr float denserDb = 12.0f, louderDb = 24.0f;  // what 200 % drive adds to 100 %, before and after the saturation
 constexpr float expand = 0.35f;      // how much more the fill moves than the music
 constexpr float steadyDb = 12.0f;    // how much a standing tone is turned down
 
 float decibelGain (float db) { return std::pow (10.0f, db / 20.0f); }
+
+double bessel (double x)
+{
+    double sum = 1.0, term = 1.0;
+    for (int k = 1; k < 60; ++k)
+        sum += term *= (x / (2 * k)) * (x / (2 * k));
+    return sum;
+}
+
+// A random number from -1 to 1 for every whole number. Always the same one, also in Python.
+double chance (long long place, std::uint32_t seed)
+{
+    std::uint32_t h = (std::uint32_t) place * 0x9E3779B1u ^ seed * 0x85EBCA6Bu;
+    h = (h ^ h >> 15) * 0x2C1B3C6Du;
+    h = (h ^ h >> 12) * 0x297A2D39u;
+    return (h ^ h >> 15) / 2147483648.0 - 1.0;
+}
+
+// A smooth random walk between -1 and 1 that gets a new direction at every whole x, and faster small ones on top.
+double wander (double x, std::uint32_t seed)
+{
+    const auto smooth = [] (double y, std::uint32_t s)
+    {
+        const double n = std::floor (y), part = y - n;
+        const double a = chance ((long long) n, s), b = chance ((long long) n + 1, s);
+        return a + (b - a) * part * part * (3.0 - 2.0 * part);
+    };
+    return (smooth (x, seed) + 0.5 * smooth (2.7 * x, seed + 100)) / 1.5;
+}
 
 // Averages over the neighbours, a third of the way to them.
 void soften (const float* in, float* out, int n)
@@ -107,10 +138,10 @@ float Saturation::Hysteresis::next (float x, const float* radii)
     return sum / plays;
 }
 
-void Saturation::process (float* samples, int count, float drive, float tone, float memory)
+void Saturation::process (float* samples, int count, float drive, float tone, float memory, float from, float to, float trim)
 {
     constexpr float highs = 1.8f, fluxes = 12.0f, direct = 0.15f;
-    const float gain = decibelGain (-12.0f + 30.0f * drive) / loudness;
+    const float gain = decibelGain (-12.0f + 30.0f * std::min (drive, 1.0f) + denserDb * std::max (drive - 1.0f, 0.0f)) / loudness * trim;
     const float lifted = highs * (1.0f - tapeLow);
     const float coreGain = 1.0f / (fluxLow * (fluxes + direct / fluxLow));
     float radii[plays];
@@ -120,7 +151,7 @@ void Saturation::process (float* samples, int count, float drive, float tone, fl
     {
         const float v = samples[i] * gain;
         level += slow * (std::abs (v) - level);
-        const float bias = 0.5f * memory * level;  // loud passages move the middle of the curve
+        const float bias = (0.5f * memory + from + (to - from) * (float) i / (float) count) * level;  // loud passages move the middle of the curve
 
         // Tape: the highs are lifted before and lowered after it. Loud highs erase themselves.
         low1 += tapeLow * (v - low1);
@@ -143,13 +174,6 @@ void Saturation::process (float* samples, int count, float drive, float tone, fl
 
 Doubler::Doubler() : past ((size_t) (2 * half))
 {
-    const auto bessel = [] (double x)
-    {
-        double sum = 1.0, term = 1.0;
-        for (int k = 1; k < 60; ++k)
-            sum += term *= (x / (2 * k)) * (x / (2 * k));
-        return sum;
-    };
     for (int i = 0; i < half; ++i)  // only the odd places: the even ones are 0, and 1 in the middle
     {
         const double n = 2 * i + 1 - half, r = n / half;
@@ -174,14 +198,62 @@ void Doubler::process (const float* in, float* out, int count)
     }
 }
 
+// ---------------------------------------------------------------- movement
+
+float Movement::size (float normal, float most) const
+{
+    return amount <= 1.0f ? normal * amount : normal * std::pow (most / normal, amount - 1.0f);
+}
+
+double Movement::delay (double t) const
+{
+    const double wow = 48.0 * size (0.15f, 6.0f), flutter = 48.0 * size (0.02f, 2.0f), own = 48.0 * size (0.06f, 1.0f);
+    return std::max (0.0, wow + flutter + own - early) + wow * wander (0.7 * t, 1) + flutter * wander (6.0 * t, 2)
+         + own * wander (1.5 * t, 10 + right);
+}
+
+float Movement::bias (double t) const
+{
+    return size (0.4f, 2.0f) * (float) wander (0.35 * t, 30 + right) + side * size (0.05f, 0.3f);
+}
+
+float Movement::trim() const { return decibelGain (side * size (0.7f, 4.0f)); }
+
+void Movement::breath (double t, const std::vector<float>& high, float* gains) const
+{
+    float three[3];  // areas that move on their own
+    for (unsigned i = 0; i < 3; ++i)
+        three[i] = (float) wander (1.7 * t, 20 + 2 * i + right);
+    const float whole = size (4.0f, 18.0f), tilt = side * size (0.5f, 3.0f);
+    for (size_t b = 0; b < high.size(); ++b)
+    {
+        const float place = 2.0f * high[b], most = whole * (0.25f + 0.75f * high[b]);
+        const float move = three[0] * std::max (0.0f, 1.0f - place) + three[1] * (1.0f - std::abs (place - 1.0f)) + three[2] * std::max (0.0f, place - 1.0f);
+        gains[b] = decibelGain (most * move + tilt * high[b] - 0.0158f * most * most);  // the last part keeps the average loudness
+    }
+}
+
+std::complex<float> Movement::grain (long long frame, int bin) const
+{
+    const long long place = (frame * Fill::bins + bin) * 2;
+    return { (float) chance (place, 40 + right), (float) chance (place + 1, 40 + right) };
+}
+
 // ---------------------------------------------------------------- fill
 
-Fill::Fill (int t)
+Fill::Fill (int t, int channel)
     : times (t), size (window * t), step (hop * t), fourier (size),
       beforeIn ((size_t) size), afterIn ((size_t) size), beforeLater ((size_t) (delay * t)), afterLater ((size_t) (delay * t)),
-      copySum ((size_t) size), outSum ((size_t) size), ready ((size_t) step), latest ((size_t) (2 * ahead * t + step)), richIn ((size_t) (4 * size)),
-      upper ((size_t) (4 * step)), upper2 ((size_t) (4 * step)), waiting ((size_t) (late * t)), work ((size_t) (4 * size)), rich (bins)
+      copySum ((size_t) size), outSum ((size_t) size), grainSum ((size_t) size), grainNow ((size_t) step), ready ((size_t) step), latest ((size_t) ((past + 2 * ahead) * t + step)), richIn ((size_t) (4 * size)),
+      upper ((size_t) (4 * step)), upper2 ((size_t) (4 * step)), waiting ((size_t) (late * t)), work ((size_t) (4 * size)), movement (channel), rich (bins)
 {
+    static_assert (Movement::early + Movement::taps / 2 <= ahead);
+    for (int p = 0; p <= between; ++p)
+        for (int k = 1 - Movement::taps / 2; k <= Movement::taps / 2; ++k)
+        {
+            const double x = k - (double) p / between, r = std::min (1.0, std::abs (x) / (Movement::taps / 2));
+            reading.push_back ((float) ((std::abs (x) < 1e-9 ? 1.0 : std::sin (pi * x) / (pi * x)) * bessel (8.0 * std::sqrt (1.0 - r * r)) / bessel (8.0)));
+        }
     for (int u : { 1, 2, 4 })
     {
         richFourier.emplace_back (size * u);
@@ -211,13 +283,14 @@ void Fill::reset()
     for (auto* v : { &beforeIn, &afterIn, &beforeLater, &afterLater })
         std::fill (v->begin(), v->end(), 0.0f);
     position = delayed = averaged = 0;
+    clock = 0.0;
     average = 0.0;
     clear();
 }
 
 void Fill::clear()
 {
-    for (auto* v : { &copySum, &outSum, &ready, &latest, &richIn, &waiting, &usual, &mean, &logs })
+    for (auto* v : { &copySum, &outSum, &grainSum, &ready, &latest, &richIn, &waiting, &usual, &mean, &logs })
         std::fill (v->begin(), v->end(), 0.0f);
     for (int i = 0; i < kept; ++i)
     {
@@ -231,11 +304,14 @@ void Fill::clear()
     saturation.reset();
     waitingPlace = usualCount = steadyCount = 0;
     usualPower = 0.0;
+    envelope = 0.0f;
     frame = 0;
 }
 
 void Fill::process (float* before, float* after, float* fill, int count, const FillSettings& s)
 {
+    if (s.playing)
+        clock = (double) s.time / times;
     while (count > 0)
     {
         const int n = std::min (count, step - position);
@@ -254,6 +330,7 @@ void Fill::process (float* before, float* after, float* fill, int count, const F
         fill += n;
         count -= n;
         position += n;
+        clock += (double) n / times;
         if (position == step)
         {
             position = 0;
@@ -293,21 +370,41 @@ void Fill::block (const FillSettings& s)
             lowShelf[(size_t) b] = decibelGain (s.lows / (1.0f + (float) b * 48000.0f / window / lowsHertz));
         lowsIs = s.lows;
     }
+    movement.amount = frame == 0 || std::abs (s.movement - movement.amount) < 0.001f ? s.movement
+                                                                                     : movement.amount + 0.1f * (s.movement - movement.amount);
+    frameTime = (clock - hop) / 48000.0;
     lookAtHoles (s);
     addHarmonics (s);
     loudEnough (s);
+    addGrain();
     roundPeaks (s.smooth);
     ++frame;
 }
 
-// Turns down what is louder for 4 ms than in the last 30 ms, by up to 12 dB.
+// The noise gets its loudness from the music at every moment, so it starts and ends with the notes.
+void Fill::addGrain()
+{
+    const float up = (float) (1.0 - std::exp (-1.0 / (0.001 * 48000.0 * times))), down = (float) (1.0 - std::exp (-1.0 / (0.02 * 48000.0 * times)));
+    for (int i = 0; i < step; ++i)
+    {
+        const float now = afterLater[(size_t) ((delayed + ahead * times + i) % (delay * times))], power2 = now * now;
+        envelope += (power2 > envelope ? up : down) * (power2 - envelope);
+        ready[(size_t) i] += grainNow[(size_t) i] * std::sqrt (envelope);
+    }
+}
+
+// Turns down what is louder for 4 ms than in the last 30 ms, by up to 12 dB. The flutter reads the sound a bit earlier or later.
 void Fill::roundPeaks (float amount)
 {
-    const int wide = 2 * ahead * times;
+    const int wide = 2 * ahead * times, start = past * times;
+    const double before = delayIs, begin = frameTime + (double) (hop - delay) / 48000.0;  // of the sound that comes out next
+    const bool moves = movement.amount > 0.0f;
+    delayIs = moves ? movement.delay (begin + hop / 48000.0) : 0.0;
+    const double from = moves && frame == 0 ? movement.delay (begin) : before;
     std::copy (latest.begin() + step, latest.end(), latest.begin());
     std::copy (ready.begin(), ready.end(), latest.end() - step);
     const double speed = 1.0 - std::exp (-1.0 / (0.03 * 48000.0 * times));
-    const auto square = [this] (int i) { return (double) latest[(size_t) i] * latest[(size_t) i]; };
+    const auto square = [this, start] (int i) { return (double) latest[(size_t) (start + i)] * latest[(size_t) (start + i)]; };
     double sum = 0.0;
     for (int i = 0; i < wide; ++i)
         sum += square (i);
@@ -316,7 +413,21 @@ void Fill::roundPeaks (float amount)
         const double now = std::max (0.0, sum) / wide;
         usualPower += speed * (now - usualPower);
         const auto ratio = (float) std::clamp ((usualPower + 1e-14) / (now + 1e-14), 1.0 / 16.0, 1.0);
-        ready[(size_t) i] = latest[(size_t) (wide / 2 + i)] * std::pow (ratio, 0.5f * amount);
+        float sound = latest[(size_t) (start + wide / 2 + i)];
+        if (moves || from != 0.0)
+        {
+            const double place = start + wide / 2 + i - times * (from + (delayIs - from) * i / step);
+            const int whole = (int) std::floor (place);
+            const auto part = (float) (place - whole) * (float) between;
+            const int p = std::min (between - 1, (int) part);
+            const float* a = reading.data() + p * Movement::taps;
+            const float* x = latest.data() + whole + 1 - Movement::taps / 2;
+            const float share = part - (float) p;
+            sound = 0.0f;
+            for (int k = 0; k < Movement::taps; ++k)
+                sound += x[k] * (a[k] + share * (a[k + Movement::taps] - a[k]));
+        }
+        ready[(size_t) i] = sound * std::pow (ratio, 0.5f * amount);
         sum += square (wide + i) - square (i);
     }
 }
@@ -378,6 +489,9 @@ void Fill::lookAtHoles (const FillSettings& s)
         rich[(size_t) b] = { a.imag(), -a.real() };
         power[(size_t) b] = std::norm (a);
     }
+    total[place] = 0.0f;
+    for (int b = 0; b < bins; ++b)
+        total[place] += power[(size_t) b];
     soften (old.data(), scratch[2].data(), bins);
     soften (power.data(), scratch[3].data(), bins);
     const float extra = std::min (8.0f, 2.0f / s.strength - 1.0f);
@@ -442,7 +556,18 @@ void Fill::addHarmonics (const FillSettings& s)
         std::swap (upper, upper2);
     }
     const int newest = step * up, all = size * up;
-    saturation.process (upper.data(), newest, s.drive, s.tone, s.memory);
+    if (movement.amount > 0.0f)
+    {
+        const double end = frameTime - (later - 1) * hop / 48000.0;
+        const float from = frame == 0 ? movement.bias (end - hop / 48000.0) : biasIs;
+        biasIs = movement.bias (end);
+        saturation.process (upper.data(), newest, s.drive, s.tone, s.memory, from, biasIs, movement.trim());
+    }
+    else
+    {
+        biasIs = 0.0f;
+        saturation.process (upper.data(), newest, s.drive, s.tone, s.memory);
+    }
     std::copy (richIn.begin() + newest, richIn.begin() + all, richIn.begin());
     std::copy (upper.begin(), upper.begin() + newest, richIn.begin() + all - newest);
 
@@ -455,7 +580,7 @@ void Fill::addHarmonics (const FillSettings& s)
         rich[(size_t) b] = work[(size_t) b] / (float) (times * up);
 }
 
-// Keeps what falls into the holes. It follows the music around them and never exceeds it.
+// Keeps what falls into the holes. It follows the music around them, and gets louder than it only above 100 % drive.
 void Fill::loudEnough (const FillSettings& s)
 {
     const long long now = frame - later;  // the saturation is this much later
@@ -504,11 +629,13 @@ void Fill::loudEnough (const FillSettings& s)
             bottom = w + near[(size_t) b] * bottom;
         }
 
+        auto& grains = scratch[0];
         for (int b = 0; b < bins; ++b)
         {
             const float most = ceiling[(size_t) b];
             const float target = most * std::pow (std::min (1.0f, most / (usual[(size_t) b] + 1e-9f)), expand);
             const float inside = own[(size_t) b] / (part[(size_t) b] + 1e-9f);
+            grains[(size_t) b] = h[b] * std::sqrt (target / (total[place] + 0.01f));
             const float tilt = -18.0f * (s.tone > 0.5f ? (s.tone - 0.5f) * (1.0f - high[(size_t) b]) : (0.5f - s.tone) * high[(size_t) b]);
             const float gain = std::sqrt (std::min (target / (inside + 1e-9f), lift * target / beside[(size_t) b]));
             rich[(size_t) b] *= h[b] * gain * decibelGain (tilt);
@@ -520,6 +647,13 @@ void Fill::loudEnough (const FillSettings& s)
         if (music[place])
             steadyCount = std::min (steadyCount + 1, 1000000);
         const float speed = std::max (0.01f, 1.0f / (float) std::max (1, steadyCount));
+        const float loud = s.amount * std::min (1.0f, 10.0f * s.drive) * decibelGain (louderDb * std::max (s.drive - 1.0f, 0.0f));
+        const bool moves = movement.amount > 0.0f;
+        const double time = frameTime - later * hop / 48000.0;
+        const auto number = (long long) std::floor (time * 48000.0 / hop + 1e-6);
+        if (moves)
+            movement.breath (time, high, scratch[3].data());
+        const float grainGain = moves ? loud * movement.size (0.045f, 0.8f) * std::sqrt (1.5f) * 2.0f * window / 2.0f : 0.0f;
         for (int b = 0; b < bins; ++b)
         {
             const float p = scratch[2][(size_t) b] + 1e-6f;
@@ -528,22 +662,40 @@ void Fill::loudEnough (const FillSettings& s)
                 mean[(size_t) b] += speed * (p - mean[(size_t) b]);
                 logs[(size_t) b] += speed * (std::log10 (p) - logs[(size_t) b]);
             }
-            float gain = s.amount * std::min (1.0f, 10.0f * s.drive) / volume[place];
+            float gain = loud / volume[place];
             if (steadyCount > 0)
             {
                 const float moving = 10.0f * (std::log10 (mean[(size_t) b]) - logs[(size_t) b]);  // 0 dB: always the same
                 gain *= decibelGain (-steadyDb * std::clamp (1.0f - moving / 6.0f, 0.0f, 1.0f));
             }
-            const auto v = rich[(size_t) b] * gain;
-            result[(size_t) b] = b == 0 ? Complex (v.real(), 0.0f) : v;
-            if (b > 0)
-                result[(size_t) (size - b)] = std::conj (v);
+            Complex v = rich[(size_t) b] * gain, noise;
+            if (moves)
+            {
+                v *= scratch[3][(size_t) b];
+                noise = movement.grain (number, b) * (grainGain * grains[(size_t) b] * decibelGain (-6.0f * (1.0f - high[(size_t) b])));
+            }
+            if (b == 0)
+            {
+                result[0] = { v.real(), noise.real() };
+                continue;
+            }
+            // Two real sounds in one transform again: the fill, and the grain as the imaginary part.
+            const Complex i (0.0f, 1.0f);
+            result[(size_t) b] = v + i * noise;
+            result[(size_t) (size - b)] = std::conj (v) + i * std::conj (noise);
         }
         fourier.run (result.data(), true);
     }
     for (int i = 0; i < size; ++i)
-        outSum[(size_t) i] += result[(size_t) i].real() * shapes[0][(size_t) i] / (2.0f * window);
-    std::copy (outSum.begin(), outSum.begin() + step, ready.begin());
-    std::copy (outSum.begin() + step, outSum.end(), outSum.begin());
-    std::fill (outSum.end() - step, outSum.end(), 0.0f);
+    {
+        const float shape = shapes[0][(size_t) i] / (2.0f * window);
+        outSum[(size_t) i] += result[(size_t) i].real() * shape;
+        grainSum[(size_t) i] += result[(size_t) i].imag() * shape;
+    }
+    for (auto [sum, now] : { std::pair (&outSum, &ready), std::pair (&grainSum, &grainNow) })
+    {
+        std::copy (sum->begin(), sum->begin() + step, now->begin());
+        std::copy (sum->begin() + step, sum->end(), sum->begin());
+        std::fill (sum->end() - step, sum->end(), 0.0f);
+    }
 }
