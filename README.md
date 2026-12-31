@@ -10,11 +10,11 @@ You choose how careful it is. There are three networks, each in a version for fi
 |---|---|---|---|---|---|
 | *Do nothing* | | 0 | -19.0 | none | 0% / 0% |
 | **Baseline** | `clean.py -m elaborate` | 65 | -23.1 | -41.3 | 1.45% / 2.77% |
-| **Baseline live** | Plugin, Normal | 60 | -23.2 | -43.1 | 1.83% / 3.23% |
+| **Baseline live** | Plugin, Neural normal | 60 | -23.2 | -43.1 | 1.83% / 3.23% |
 | **Gentle** | part of `clean.py -m gentle` | 48 | -21.5 | -63.6 | 0.25% / 0.69% |
-| **Gentle live** | Plugin, Gentle | 44 | -21.2 | -61.0 | 0.27% / 0.64% |
+| **Gentle live** | Plugin, Neural gentle | 44 | -21.2 | -61.0 | 0.27% / 0.64% |
 | **Gentler** | `clean.py -m gentler` | 35 | -20.8 | -68.2 | 0.00% / 0.20% |
-| **Gentler live** | Plugin, Gentler | 32 | -20.5 | -68.8 | 0.00% / 0.20% |
+| **Gentler live** | Plugin, Neural gentler | 32 | -20.5 | -68.8 | 0.00% / 0.20% |
 | *Still peaks + baseline* | `clean.py` (the default) | 72 | -23.7 | -36.4 | 2.35% / 3.75% |
 | *Still peaks + gentle* | `clean.py -m gentle` | 60 | -23.9 | -56.1 | 1.14% / 1.98% |
 
@@ -44,7 +44,7 @@ A VST3 plugin for mono and stereo, at 48 or 96 kHz. It is tested on Windows. To 
 
 | Control | What it does |
 |---|---|
-| **Mode** | **Normal** removes the most. **Gentle** protects the music. **Gentler** hardly ever changes the music by more than 1 dB, but leaves most of the static in. A change is heard after about 2 seconds. |
+| **Mode** | Three networks: **Neural normal** removes the most. **Neural gentle** protects the music. **Neural gentler** hardly ever changes the music by more than 1 dB, but leaves most of the static in. And three methods without a network, see below: **Peaks**, **Variance** and **Covariance**. A change is heard after about 2 seconds. |
 | **Strength** | Makes every correction weaker, in dB. |
 | **Attack** | Lets the first 0 to 50 ms of every note through without reduction, static included. It needs a clear pick: it found 39 of 41 notes in the test riffs, but only about half in chords and leads. |
 | **Pause threshold** | The white line in the level meter. Sound this much quieter than the music (-30 dB at first) is cleaned, but not learnt from. Move it up if your pauses are noisy, and down if very quiet playing is taken for a pause. |
@@ -59,7 +59,7 @@ A VST3 plugin for mono and stereo, at 48 or 96 kHz. It is tested on Windows. To 
 | **Delta** | You hear only what is removed. It is not saved, so nobody renders with it by accident. |
 | **Export...** | Turns the frozen reduction into a normal EQ, see below. |
 
-The curve at the top shows the average reduction of the last 3 seconds. Loud moments count more. The heatmap below it shows the last 10 seconds. Brighter means more reduction. The emphasis lies on top of it, so you can put it exactly on a resonance. Double-click a line or slider to reset it, and drag the bottom right corner to resize the window.
+The heatmap shows the reduction of the last 10 seconds. Brighter means more. The emphasis lies on top of it, so you can put it exactly on a resonance. The curve below it shows the average reduction of the last 3 seconds. Loud moments count more. Double-click a line or slider to reset it, and drag the bottom right corner to resize the window.
 
 The two "as" buttons are saved and rendered, unlike Delta. The window says when no static is removed.
 
@@ -74,6 +74,28 @@ The two "as" buttons are saved and rendered, unlike Delta. The window says when 
 | Frozen | 36% | 66% | 1.0 dB | -21.7 dB | -49.5 dB |
 | Frozen, emphasis +6 dB everywhere | 45% | 83% | 2.3 dB | -21.4 dB | -44.0 dB |
 | Frozen, fill drive 50% | 33% | 57% | 0.8 dB | -21.6 dB | -51.2 dB |
+
+**The methods without a network** look at 848 small frequency bands (23 Hz each) over the last 8 seconds. They skip everything below the pause threshold, and need 2 to 4 seconds of music before they start:
+
+| Mode | What it turns down | Good for |
+|---|---|---|
+| **Peaks** | Up to 8 tones and 8 resonances, down to the peaks around them. This is like dragging down the peaks of a spectrum by hand. Clear peaks alone say nothing, because every harmonic of a note is one. So a peak only counts if it also stands out in its weaker moments, or if its harmonics are louder than the ones around it and the sound between them too. | Resonances and whistles |
+| **Variance** | The bands whose loudness changes the least: the lowest fifth, and only below 8 dB (standard deviation). | Whistles with a constant level |
+| **Covariance** | The bands that follow the others the least: the lowest fifth, and only if they move less than half as much with the average of the others. Their own standard deviation must be below 9 dB, because single notes go their own way too. | The same, and a bit more of the whistles that follow the music |
+
+Bands that are 70 dB quieter than the music are ignored in Variance and Covariance. Nothing is turned down by more than 18 dB, before the emphasis. A loud note on top of a whistle is mostly left alone. The test files, when the methods hear them for the second time:
+
+| Mode | Static removed | Constant tones | Resonances | Music lost | Error | Harm to clean music |
+|---|---|---|---|---|---|---|
+| *Do nothing* | 0% | 0% | 0% | 0.4 dB | -19.0 dB | none |
+| Neural normal | 68% | 66% | 69% | 1.4 dB | -24.6 dB | -45.6 dB |
+| Neural gentle | 51% | 57% | 29% | 0.7 dB | -21.9 dB | -64.8 dB |
+| Neural gentler | 39% | 47% | 14% | 0.5 dB | -20.9 dB | -70.7 dB |
+| Peaks | 29% | 19% | 28% | 1.9 dB | -18.6 dB | -55.7 dB |
+| Variance | 19% | 24% | 3% | 1.2 dB | -18.9 dB | -72.0 dB |
+| Covariance | 21% | 30% | 2% | 1.4 dB | -18.3 dB | -50.5 dB |
+
+So the networks are clearly better here. The other three need only 0.5 to 3% of a core. Peaks finds resonances in dense, distorted sounds. In a single melody it hardly finds any, because every harmonic stands out there. Variance and Covariance do not find resonances, because these get louder and quieter with the music.
 
 **Fill drive** saturates a copy of the cleaned sound like a tape machine and a transformer. The copy gets much deeper holes first, so no static is left in it. Only the new harmonics that fall into the holes are added, as much as the hole is deep. They follow the music around the hole. Below 10% drive they also get quieter, down to nothing at 0.
 
@@ -112,7 +134,7 @@ In mono, the highs of the fill get a bit quieter. Up to 100% drive, the fill can
 **Good to know**
 
 - The delay is 142 ms, also without the fill. The DAW corrects it, but it is too much for playing live.
-- It uses about 14% of one core of an Intel Xeon Silver 4216 per channel, and twice as much for 2 seconds after a change of mode. The fill needs 3 to 5% more.
+- It uses about 14% of one core of an Intel Xeon Silver 4216 per channel, and twice as much for 2 seconds after a change of mode. Without a network it is 0.5 to 3%. The fill needs 3 to 5% more.
 - At other sample rates the sound passes through unchanged, and the window says so.
 - Until version 1.0, an update may change or reset settings in older projects.
 
@@ -328,6 +350,7 @@ cmd /c "setup.bat < nul"
 | 3. Load for one channel | 7 to 14% on average | clearly below 50% |
 | 4. At 96 kHz: difference from 48 kHz | -77 dB | below -60 dB |
 | 4. Change above 20 kHz | -121 dB | below -70 dB |
+| 5. Peaks / Variance / Covariance | 29 / 19 / 21% removed | about the same |
 
 The script does not judge the load, so look at it yourself.
 
@@ -365,7 +388,7 @@ Close the DAW and copy the whole folder `De-Staticer.vst3` to `C:\Program Files\
 
 **Measure it in the DAW.** Render these files from `test_audio\` at Strength 100%, Pause threshold -30 dB and with Auto gain off, each from its start, as 32-bit float WAV at 48 kHz with the same name, into an empty folder. Then run `.venv\Scripts\python measure.py that_folder`. It also says that 27 files are missing, which is fine. Expected, removed / error:
 
-| File | Normal | Gentle | Gentler |
+| File | Neural normal | Neural gentle | Neural gentler |
 |---|---|---|---|
 | `riff1_steady.wav` | 56% / -39.1 dB | 45% / -40.0 dB | 28% / -39.6 dB |
 | `lead1_mixed.wav` | 67% / -23.1 dB | 61% / -21.3 dB | 51% / -20.7 dB |
@@ -389,7 +412,8 @@ Close the DAW and copy the whole folder `De-Staticer.vst3` to `C:\Program Files\
 | File in `plugin/` | What it does |
 |---|---|
 | `Network.h/.cpp`, `Four.h` | The network, in plain C++. Calculates four numbers at once. |
-| `Cleaner.h/.cpp`, `Cleaner96.h/.cpp` | Clean one channel at 48 and at 96 kHz (with a 48 kHz copy). |
+| `Cleaner.h/.cpp`, `Cleaner96.h/.cpp` | Clean one channel at 48 and at 96 kHz (with a 48 kHz copy), with a network or a finder. |
+| `Finder.h/.cpp` | The methods without a network: Peaks, Variance and Covariance. |
 | `Reduction.h`, `Transients.h` | What is taken away, how strong, Freeze and the auto gain, and the start of notes for Attack. |
 | `Emphasis.h` | The five bands, the equalizer and the ear. |
 | `Fill.h/.cpp` | The fill and the saturator. |

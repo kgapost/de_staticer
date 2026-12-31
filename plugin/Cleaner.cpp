@@ -19,8 +19,12 @@ float decibels (std::complex<float> before, std::complex<float> after)
 }
 }
 
-Cleaner::Cleaner (const float* weights)
-    : network (weights), shape (window), input (window), mix (window), ready (hop),
+Cleaner::Cleaner (const float* weights) : Cleaner (new Network (weights), nullptr) {}
+Cleaner::Cleaner (Finder::Method method) : Cleaner (nullptr, new Finder (method)) {}
+
+Cleaner::Cleaner (Network* n, Finder* f)
+    : network (n), finder (f),
+      shape (window), input (window), mix (window), ready (hop),
       spectrum (window), twiddle (window / 2)
 {
     for (int i = 0; i < window; ++i)
@@ -34,7 +38,7 @@ Cleaner::Cleaner (const float* weights)
 
 void Cleaner::reset()
 {
-    network.reset();
+    forget();
     for (auto* v : { &input, &mix, &ready })
         std::fill (v->begin(), v->end(), 0.0f);
     std::fill (spectrum.begin(), spectrum.end(), std::complex<float>());
@@ -44,6 +48,14 @@ void Cleaner::reset()
     silent = finished = true;
     volume = 0.0f;
     power = 0.0;
+}
+
+void Cleaner::forget()
+{
+    if (network != nullptr)
+        network->reset();
+    else
+        finder->reset();
 }
 
 void Cleaner::setPause (float db)
@@ -83,7 +95,7 @@ void Cleaner::workUntil (int now)
     while (nextStep < Network::numSteps && (long long) costDone * networkTime < (long long) costTotal * now)
     {
         costDone += Network::costOf (nextStep);
-        network.step (nextStep++);
+        network->step (nextStep++);
     }
     if (! finished && now >= networkTime)
         finishBlock();
@@ -94,10 +106,11 @@ void Cleaner::workUntil (int now)
 // goes back to what it knew before when the gap turns out to be a pause.
 void Cleaner::notice (bool music)
 {
-    if (music ? quietBlocks > shortestPause : quietBlocks >= shortestPause)
-        network.restore();
+    if (network == nullptr) {}  // the finder only learns from music
+    else if (music ? quietBlocks > shortestPause : quietBlocks >= shortestPause)
+        network->restore();
     else if (! music && quietBlocks == 0)
-        network.save();
+        network->save();
     quietBlocks = music ? 0 : std::min (quietBlocks + 1, shortestPause + 1);
 }
 
@@ -124,15 +137,15 @@ void Cleaner::updateVolume()
         if (powerBlocks > 0 && now > muchLouder * std::max (power, silence))
         {
             // So much louder than everything before? Then that was only the noise before the music.
-            network.reset();
+            forget();
             powerBlocks = 0;
         }
         powerBlocks = std::min (powerBlocks + 1, 1000000);
         power += std::max (1.0 / loudnessBlocks, 1.0 / powerBlocks) * (now - power);
     }
     const auto next = (float) (trainedLoudness / std::sqrt (std::max (power, silence)));
-    if (volume > 0.0f)
-        network.volumeChanged (std::log (next / volume));
+    if (volume > 0.0f && network != nullptr)
+        network->volumeChanged (std::log (next / volume));
     volume = next;
 }
 
@@ -158,15 +171,18 @@ void Cleaner::startBlock()
             re[b] = volume * spectrum[(size_t) b].real();
             im[b] = volume * spectrum[(size_t) b].imag();
         }
-        network.begin (re, im, odd);
-        nextStep = costDone = 0;
+        if (network != nullptr)
+        {
+            network->begin (re, im, odd);
+            nextStep = costDone = 0;
+        }
     }
     finished = false;
     odd = ! odd;
     std::copy (input.begin() + hop, input.end(), input.begin());
 }
 
-// Takes what the network wants, and applies the amounts and Freeze to it.
+// Takes what the network or the finder wants, and applies the amounts and Freeze to it.
 void Cleaner::correct()
 {
     const bool report = reduction != nullptr && reports;
@@ -217,7 +233,10 @@ void Cleaner::finishBlock()
 {
     if (! silent)
     {
-        network.end (re, im);
+        if (network != nullptr)
+            network->end (re, im);
+        else
+            finder->process (re, im, volume, quietBlocks == 0);
         correct();
         for (int b = 0; b < Network::bins; ++b)
         {

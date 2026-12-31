@@ -7,6 +7,7 @@
 2. The plugin cannot know the loudness of the whole file. How much quality does that cost?
 3. Ten minutes without a break: does it still work as well at the end?
 4. At 96 kHz it must do the same as at 48 kHz, and leave everything above 20 kHz alone.
+5. The methods without a network. They exist only in C++.
 """
 import json
 import os
@@ -35,7 +36,7 @@ def engine(x, buffer_size=64, volume=None, rate=SR, strength=1, pause=neural.PAU
     with tempfile.TemporaryDirectory() as folder:
         source, target = Path(folder) / "in.f32", Path(folder) / "out.f32"
         np.asarray(x, "<f4").tofile(source)
-        command = [sys.argv[1], HERE / network, source, target, str(buffer_size)]
+        command = [sys.argv[1], HERE / network if "." in network else network, source, target, str(buffer_size)]
         done = subprocess.run(command + [repr(float(volume or 0)), str(rate), str(strength), str(pause)],
                               check=True, capture_output=True, text=True)
         return np.fromfile(target, "<f4").astype(float), tuple(map(float, done.stdout.split()))
@@ -119,6 +120,11 @@ def main():
         above.append(10 * np.log10(np.sum(change[len(change) * 20 // 48 :]) * 2 / len(x) / np.sum(x**2)))
     print(f"4. At 96 kHz: difference from 48 kHz {max(differences):.0f} dB, change above 20 kHz "
           f"{max(above):.0f} dB, load {max(loads[1:]):.0f}%")
+    print("5. The second time they hear each piece")
+    for method in ("peaks", "variance", "covariance"):
+        with ThreadPoolExecutor(8) as pool:
+            done = list(pool.map(lambda x: engine(np.concatenate([x, x]), network=method), sound.values()))
+        row(f"{method}, load {np.mean([load[0] for _, load in done]):.0f}%", {n: y[len(sound[n]) :] for n, (y, _) in zip(sound, done)})
     if worst > -80 or max(differences) > -60 or max(above) > -70:
         sys.exit("The C++ engine does not match the Python network.")
 

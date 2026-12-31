@@ -7,7 +7,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
-add_library(engine STATIC Network.cpp Cleaner.cpp Cleaner96.cpp Fill.cpp)
+add_library(engine STATIC Network.cpp Finder.cpp Cleaner.cpp Cleaner96.cpp Fill.cpp)
 target_include_directories(engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 set_target_properties(engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_executable(try_engine try_engine.cpp)

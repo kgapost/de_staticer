@@ -10,6 +10,8 @@
 4. More emphasis means more reduction, and less means less, for every band and in every file. The auto gain
    keeps the loudness, and the plugin can be only an equalizer or only a saturator.
 5. The fill is only added where something was removed. Switching it does not click, and it is saved.
+6. The methods without a network find what they are made for, leave clean music alone, do not learn from pauses,
+   and do the same at 96 kHz and with Freeze.
 """
 import sys
 from pathlib import Path
@@ -19,7 +21,9 @@ from pedalboard import load_plugin
 
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE.parent))
+from clean import resample
 from fill import ear
+from filters import apply_resonances
 from wav import read_wav
 
 SR = 48000
@@ -242,6 +246,44 @@ def main():
     again.raw_state = p.raw_state
     kept = all(getattr(again, name) == getattr(p, name) and getattr(p, name) != getattr(plugin(), name) for name in settings)
     check("5. Saved and loaded", kept, kept)
+
+    # Notes that move all the time, with a whistle that does not, or with a resonance.
+    rng, notes = np.random.default_rng(1), np.zeros(20 * SR)
+    t = np.arange(SR // 4) / SR
+    for i in range(80):
+        pitch = 110 * 2 ** (rng.integers(0, 25) / 12)
+        tone = sum(np.sin(2 * np.pi * k * pitch * t + rng.uniform(0, 6)) / k for k in range(1, 30) if k * pitch < 9000)
+        notes[i * SR // 4 : (i + 1) * SR // 4] = 0.1 * rng.uniform(0.5, 1) * tone * np.exp(-5 * t) * np.minimum(1, 500 * t)
+    notes += 1e-4 * rng.standard_normal(len(notes))
+    whistle = notes + 0.004 * np.sin(2 * np.pi * 3111 * np.arange(len(notes)) / SR)
+    riff, chords = (apply_resonances(np.tile(song(f), 2).astype(float), [{"freq": 2500, "gain_db": 18, "q": 15}], SR) for f in ("riff1_clean", "chords2_clean"))
+    late = slice(10 * SR, 19 * SR)
+    for mode, sound, f in (("Peaks", whistle, 3111), ("Peaks", riff, 2500), ("Peaks", chords, 2500), ("Variance", whistle, 3111), ("Covariance", whistle, 3111)):
+        name, near, wide = "whistle" if sound is whistle else "resonance", (f - 40, f + 40), (f - 1200, f - 400)
+        out = run(plugin(mode=mode), sound)
+        less, beside = (band(sound[late], *a) - band(out[late], *a) for a in (near, wide))
+        check(f"6. {mode}: {name} / music beside it, reduction (dB)", f"{less:.1f} / {beside:.1f}", less > 6 and abs(beside) < 0.5)
+        twice = run(plugin(mode=mode), resample(sound, SR, 2 * SR), 2 * SR)
+        d = band(resample(twice, 2 * SR, SR)[late], *near) - band(out[late], *near)
+        check(f"6. {mode}: {name}, difference at 96 kHz (dB)", f"{d:.2f}", abs(d) < 0.5)
+        # The pause has noise in it, 40 dB below the music. It must not change what was learnt.
+        pause = 10 ** (level(sound) / 20 - 2) * rng.standard_normal(10 * SR)
+        after = run(plugin(mode=mode), np.concatenate([sound, pause, sound]))[30 * SR :]
+        first = slice(SR // 2, 3 * SR)
+        kept = band(sound[first], *near) - band(after[first], *near)
+        check(f"6. {mode}: {name}, reduction right after 10 s of pause (dB)", f"{kept:.1f}", kept > 0.7 * less)
+        p, sounds = plugin(mode=mode), []
+        run(p, sound)
+        for freeze in (False, True):
+            p.freeze = freeze
+            sounds.append(run(p, np.tile(sound[late][: 3 * 47 * 1024], 6), reset=False)[-3 * 47 * 1024 :])
+        change = band(sounds[1], *near) - band(sounds[0], *near)
+        check(f"6. {mode}: {name}, change with Freeze (dB)", f"{change:.2f}", abs(change) < 1)
+    for mode in ("Peaks", "Variance", "Covariance"):
+        changes = [level((run(plugin(mode=mode), song(f)) - song(f))[4 * SR : -SR]) - level(song(f)) for f in ("riff1_clean", "riff2_clean", "lead1_clean")]
+        check(f"6. {mode}: change of clean music (dB)", " / ".join(f"{c:.0f}" for c in changes), max(changes) < -25)
+        nothing = level(run(plugin(mode=mode, strength=0), whistle) - whistle.astype(np.float32)) - level(whistle)
+        check(f"6. {mode} with Strength 0: difference from the input (dB)", f"{nothing:.0f}", nothing < -90)
     if not good:
         sys.exit("The plugin does not do what its controls say.")
 

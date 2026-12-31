@@ -3,7 +3,7 @@
 #include <utility>
 
 // A low-pass filter at 24 kHz: flat up to about 20 kHz, and -80 dB from about 28 kHz.
-Cleaner96::Cleaner96 (const float* weights) : cleaner (weights)
+Cleaner96::Cleaner96 (Cleaner&& c) : cleaner (std::move (c))
 {
     constexpr double pi = 3.14159265358979323846;
     const auto bessel = [] (double x)

@@ -1,4 +1,4 @@
-// The VST3 plugin: applies one of three networks to every channel.
+// The VST3 plugin: applies one of three networks, or one of three methods without, to every channel.
 #include "Cleaner96.h"
 #include "Emphasis.h"
 #include "Fill.h"
@@ -37,7 +37,7 @@ public:
             {
                 return juce::String (inReaper.searching ? Reaper::mark : on ? "On" : "Off");
             })));
-        addParameter (mode = new juce::AudioParameterChoice ({ "mode", 1 }, "Mode", { "Normal", "Gentle", "Gentler" }, 0));
+        addParameter (mode = new juce::AudioParameterChoice ({ "mode", 1 }, "Mode", { "Neural Normal", "Neural Gentle", "Neural Gentler", "Peaks", "Variance", "Covariance" }, 0));
         addParameter (strength = new juce::AudioParameterFloat ({ "strength", 1 }, "Strength",
             juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 100.0f,
             juce::AudioParameterFloatAttributes().withLabel ("%")));
@@ -207,7 +207,7 @@ public:
         for (auto* p : numbers())
             *p = number (p->get());
         for (auto* p : { mode, fillPlayback, fillRendering, function })
-            *p = juce::jlimit (0, 2, (int) in.readByte());
+            *p = juce::jlimit (0, p->choices.size() - 1, (int) in.readByte());
         *bypass = in.readBool();
         *autoGain = in.readBool();
         fillOpen = in.readBool();
@@ -448,14 +448,15 @@ private:
         virtual Peaks process (float* samples, int count, const float* gates, const Settings&) = 0;
     };
 
-    // All networks, plus the untouched sound with the same delay, for the bypass and the attack.
-    // Only the chosen network works. After a change the new one first listens for a while,
+    // All networks and other methods, plus the untouched sound with the same delay, for the bypass and the attack.
+    // Only the chosen one works. After a change the new one first listens for a while,
     // because it has to get to know the sound. Then the sound fades over to it.
     template <typename Engine>
     struct Channel final : AnyChannel
     {
         Channel (const Weights& w, Reduction& r, FillMemory& m, int number)
-            : engines { Engine (w[0].data()), Engine (w[1].data()), Engine (w[2].data()) }, reduction (r), memory (m), filler (Engine::rate / 48000, number) {}
+            : engines { Engine (w[0].data()), Engine (w[1].data()), Engine (w[2].data()),
+                       Engine (Finder::peaks), Engine (Finder::variance), Engine (Finder::covariance) }, reduction (r), memory (m), filler (Engine::rate / 48000, number) {}
         void reset() override
         {
             for (auto& e : engines)
@@ -481,7 +482,7 @@ private:
                 next = s.network;
                 engines[next].reset();
             }
-            for (int e = 0; e < 3; ++e)
+            for (int e = 0; e < modes; ++e)
             {
                 engines[e].setReduction (&reduction, e == active);
                 engines[e].setPause (s.pause);
@@ -588,7 +589,8 @@ private:
         {
             value += juce::jlimit (-0.001f, 0.001f, target - value);
         }
-        Engine engines[3];
+        static constexpr int modes = 6;
+        Engine engines[modes];
         Reduction& reduction;
         FillMemory& memory;
         Equalizer equalize { (double) Engine::rate };
@@ -633,6 +635,10 @@ public:
                                                                             &modeTitle, &picture, &meter, &message, &exportButton,
                                                                             &fillArrow, &fillLevel, &equalizerButton, &saturatorButton, &autoGainButton })
             addAndMakeVisible (c);
+        modeBox.setTooltip ("Neural: a trained network finds the static. The others look at the last 8 seconds, without the pauses. "
+                            "Peaks: peaks of the spectrum that stay while the notes change, up to 8, are pulled down to the peaks around them. "
+                            "Variance: small bands whose loudness hardly changes are turned down. "
+                            "Covariance: small bands that do not get louder and quieter together with all the others are turned down.");
         listenButton.setTooltip ("You hear only what is removed.");
         equalizerButton.setTooltip ("Turns the plugin into an equalizer: you hear the emphasis curve on the sound that comes in, and nothing else is done. It is saved and rendered.");
         saturatorButton.setTooltip ("Turns the plugin into a saturator: Fill drive and the Fill settings work on the whole sound that comes in, as loud as it was. Amount mixes it. It is saved and rendered.");
@@ -889,8 +895,8 @@ private:
     }
     struct ModeBox final : juce::ComboBox  // needs its choices before it is linked
     {
-        ModeBox() { addItemList ({ "Normal: removes the most", "Gentle: protects the music",
-                                  "Gentler: hardly touches the music" }, 1); }
+        ModeBox() { addItemList ({ "Neural normal: removes the most", "Neural gentle: protects music", "Neural gentler: safest for music",
+                                  "Peaks: the major resonances", "Variance: what never changes", "Covariance: ignores the music" }, 1); }
     };
     struct Slider final : juce::Slider
     {

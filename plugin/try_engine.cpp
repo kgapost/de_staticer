@@ -1,10 +1,11 @@
-// try_engine weights.bin in.f32 out.f32 buffer_size [fixed_volume, 0 = none] [rate] [strength] [pause_db]
+// try_engine weights.bin (or peaks, variance, covariance) in.f32 out.f32 buffer_size [fixed_volume, 0 = none] [rate] [strength] [pause_db]
 // Cleans raw 32-bit float audio as a DAW would, and prints how long it took.
 #include "Cleaner96.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <vector>
@@ -45,19 +46,23 @@ static int run (Engine& cleaner, std::vector<float> x, char** argv, double rate)
 int main (int argc, char** argv)
 {
     if (argc < 5) { std::puts ("try_engine weights.bin in.f32 out.f32 buffer_size [fixed_volume, 0 = none] [rate] [strength] [pause_db]"); return 1; }
-    const auto weights = load (argv[1]);
-    if (weights.size() != Network::numWeights) { std::puts ("wrong weights file"); return 1; }
+    int method = -1;  // a network
+    for (int m = 0; m < 3; ++m)
+        if (const char* names[] { "peaks", "variance", "covariance" }; std::strcmp (argv[1], names[m]) == 0)
+            method = m;
+    const auto weights = method < 0 ? load (argv[1]) : std::vector<float>();
+    if (method < 0 && weights.size() != Network::numWeights) { std::puts ("wrong weights file"); return 1; }
     const float strength = argc > 7 ? (float) std::atof (argv[7]) : 1.0f;
     const std::vector<float> amounts ((size_t) Network::bins, strength);
     const float pause = argc > 8 ? (float) std::atof (argv[8]) : -30.0f;
     if (argc > 6 && std::atoi (argv[6]) == 96000)
     {
-        Cleaner96 cleaner (weights.data());
+        Cleaner96 cleaner = method < 0 ? Cleaner96 (weights.data()) : Cleaner96 ((Finder::Method) method);
         cleaner.setAmounts (amounts.data());
         cleaner.setPause (pause);
         return run (cleaner, load (argv[2]), argv, 96000.0);
     }
-    Cleaner cleaner (weights.data());
+    Cleaner cleaner = method < 0 ? Cleaner (weights.data()) : Cleaner ((Finder::Method) method);
     cleaner.setAmounts (amounts.data());
     cleaner.setPause (pause);
     if (argc > 5) cleaner.setFixedVolume ((float) std::atof (argv[5]));

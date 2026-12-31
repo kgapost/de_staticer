@@ -1,8 +1,10 @@
-// Cleans one channel of live audio at 48 kHz with the network. Plain C++, no JUCE.
+// Cleans one channel of live audio at 48 kHz, with a network or with a Finder. Plain C++, no JUCE.
 #pragma once
+#include "Finder.h"
 #include "Network.h"
 #include "Reduction.h"
 #include <complex>
+#include <memory>
 #include <vector>
 
 class Cleaner
@@ -13,7 +15,8 @@ public:
     // One window, plus one hop in which the work is spread out evenly.
     static constexpr int delay = window + hop;
 
-    explicit Cleaner (const float* weights);
+    explicit Cleaner (const float* weights);  // with a network
+    explicit Cleaner (Finder::Method);        // without
     void reset();
     void process (float* samples, int count);
 
@@ -32,15 +35,18 @@ public:
     void setFixedVolume (float v) { fixedVolume = v; }
 
 private:
+    Cleaner (Network*, Finder*);
     void startBlock();
     void finishBlock();
     void workUntil (int position);
     void updateVolume();
     void notice (bool music);
+    void forget();
     void transform (bool inverse);
     void correct();
 
-    Network network;
+    std::unique_ptr<Network> network;  // one of these two
+    std::unique_ptr<Finder> finder;
     std::vector<float> shape, input, mix, ready;
     std::vector<std::complex<float>> spectrum, twiddle;
     float re[Network::bins] {}, im[Network::bins] {};

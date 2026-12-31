@@ -445,7 +445,7 @@ public:
     Ear ear;
 };
 
-// Top: the average reduction, the same that Freeze takes. Below: a heatmap of the last 10 seconds, newest at the top.
+// Top: a heatmap of the last 10 seconds, newest at the top. Below: the average reduction, the same that Freeze takes.
 // The two lines are the limits of the reduction, and can be moved with the mouse. So can the emphasis on the heatmap.
 class ReductionPicture final : public juce::Component
 {
@@ -527,14 +527,14 @@ public:
     void paint (juce::Graphics& g) override
     {
         g.fillAll (colours::surface);
-        const auto top = curveArea(), bottom = heatArea();
+        const auto lower = curveArea(), upper = heatArea();
         g.setFont (12.0f);
 
         for (int db : { 0, 10, 20 })
         {
-            const float y = top.getY() + top.getHeight() * (float) db / range;
+            const float y = lower.getY() + lower.getHeight() * (float) db / range;
             g.setColour (colours::grid);
-            g.drawHorizontalLine ((int) y, top.getX(), top.getRight());
+            g.drawHorizontalLine ((int) y, lower.getX(), lower.getRight());
             g.setColour (colours::quiet);
             g.drawText (db == 0 ? "0 dB" : "-" + juce::String (db), 0, (int) y - 7, margin - 5, 14, juce::Justification::centredRight);
         }
@@ -542,22 +542,22 @@ public:
         {
             const float x = toX (f);
             g.setColour (colours::grid);
-            g.drawVerticalLine ((int) x, top.getY(), top.getBottom());
+            g.drawVerticalLine ((int) x, lower.getY(), lower.getBottom());
             g.setColour (colours::quiet);
             g.drawText (f < 1000.0f ? juce::String ((int) f) : juce::String ((int) f / 1000) + "k",
-                        (int) x - 20, (int) bottom.getBottom() + 3, 40, 14, juce::Justification::centred);
+                        (int) x - 20, (int) lower.getBottom() + 3, 40, 14, juce::Justification::centred);
         }
 
         juce::Path line;
         for (int c = 0; c < columns; ++c)
         {
-            const float x = top.getX() + top.getWidth() * ((float) c + 0.5f) / columns;
-            const float y = top.getY() + top.getHeight() * juce::jmin (1.0f, curve[(size_t) c] / range);
+            const float x = lower.getX() + lower.getWidth() * ((float) c + 0.5f) / columns;
+            const float y = lower.getY() + lower.getHeight() * juce::jmin (1.0f, curve[(size_t) c] / range);
             c == 0 ? line.startNewSubPath (x, y) : line.lineTo (x, y);
         }
         auto fill = line;
-        fill.lineTo (top.getTopRight());
-        fill.lineTo (top.getTopLeft());
+        fill.lineTo (lower.getTopRight());
+        fill.lineTo (lower.getTopLeft());
         fill.closeSubPath();
         g.setColour (colours::blue.withAlpha (0.25f));
         g.fillPath (fill);
@@ -568,22 +568,22 @@ public:
             juce::Path dips;
             for (int c = 0; c < columns; ++c)
             {
-                const float x = top.getX() + top.getWidth() * ((float) c + 0.5f) / columns;
-                const float y = top.getY() + top.getHeight() * juce::jmin (1.0f, approximation[(size_t) c] / range);
+                const float x = lower.getX() + lower.getWidth() * ((float) c + 0.5f) / columns;
+                const float y = lower.getY() + lower.getHeight() * juce::jmin (1.0f, approximation[(size_t) c] / range);
                 c == 0 ? dips.startNewSubPath (x, y) : dips.lineTo (x, y);
             }
             g.setColour (colours::text);
             g.strokePath (dips, juce::PathStrokeType (1.2f));
             for (float f : dots)
             {
-                const auto c = (size_t) juce::jlimit (0, columns - 1, (int) ((toX (f) - top.getX()) / top.getWidth() * columns));
-                const float y = top.getY() + top.getHeight() * juce::jmin (1.0f, approximation[c] / range);
+                const auto c = (size_t) juce::jlimit (0, columns - 1, (int) ((toX (f) - lower.getX()) / lower.getWidth() * columns));
+                const float y = lower.getY() + lower.getHeight() * juce::jmin (1.0f, approximation[c] / range);
                 g.fillEllipse (juce::Rectangle<float> (5.0f, 5.0f).withCentre ({ toX (f), y }));
             }
         }
 
         // The picture is a ring: the newest row is just above "next".
-        const int x = (int) bottom.getX(), w = (int) bottom.getWidth(), y = (int) bottom.getY(), h = (int) bottom.getHeight();
+        const int x = (int) upper.getX(), w = (int) upper.getWidth(), y = (int) upper.getY(), h = (int) upper.getHeight();
         const int split = h * (times - next) / times;
         g.drawImage (heat, x, y, w, split, 0, next, columns, times - next);
         if (next > 0)
@@ -592,15 +592,15 @@ public:
         g.drawText ("now", 0, y, margin - 5, 14, juce::Justification::centredRight);
         g.drawText ("10 s", 0, y + h - 14, margin - 5, 14, juce::Justification::centredRight);
 
-        const auto both = top.getUnion (bottom);
+        const auto both = upper.getUnion (lower);
         const float lowX = toX ((float) low.getValue()), highX = toX ((float) high.getValue());
         g.setColour (juce::Colour (0xff000000).withAlpha (0.6f));
         g.fillRect (both.withRight (lowX));
         g.fillRect (both.withLeft (highX));
-        const float middle = top.getBottom() + 2.0f;
+        const float middle = upper.getBottom() + 2.0f;
         drawHandle (g, lowX, both.getY(), both.getBottom(), middle, 26.0f);
         drawHandle (g, highX, both.getY(), both.getBottom(), middle, 26.0f);
-        emphasis.paint (g, bottom);
+        emphasis.paint (g, upper);
         const auto label = [&] (const juce::Slider& s, float x)
         {
             const juce::String text = hertz (s.getValue());
@@ -721,8 +721,8 @@ private:
     {
         return getLocalBounds().withTrimmedLeft (margin).withTrimmedRight (14).withTrimmedTop (26).withTrimmedBottom (20).toFloat();
     }
-    juce::Rectangle<float> curveArea() const { return plotArea().withTrimmedBottom (plotArea().getHeight() * 0.6f); }
-    juce::Rectangle<float> heatArea() const { return plotArea().withTrimmedTop (plotArea().getHeight() * 0.4f + 4.0f); }
+    juce::Rectangle<float> heatArea() const { return plotArea().withTrimmedBottom (plotArea().getHeight() * 0.48f); }
+    juce::Rectangle<float> curveArea() const { return plotArea().withTrimmedTop (plotArea().getHeight() * 0.52f + 4.0f); }
 
     float toX (float f) const { return hertzToX (curveArea(), f); }
     float toFrequency (float x) const { return xToHertz (curveArea(), x); }
@@ -738,7 +738,7 @@ private:
 
     void paintHeader (juce::Graphics& g) const
     {
-        juce::String title = frozen ? (approximation.empty() ? "Reduction, frozen" : dipsTitle) : "Reduction, average of the last 3 seconds";
+        juce::String title = frozen ? (approximation.empty() ? "Reduction, frozen" : dipsTitle) : "Reduction, last 10 seconds.  Below: average of 3 seconds";
         if (preview >= 0)
             title = "You hear only the area of: " + EmphasisCurve::name (preview);
         else if (overDot >= 0 || emphasis.isMoving())
