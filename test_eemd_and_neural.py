@@ -8,6 +8,7 @@ import numpy as np
 import torch
 
 import eemd
+import hard_audio
 import neural
 import train
 from hard_audio import make_static_example, make_hard_example
@@ -131,6 +132,27 @@ class TestNeural(unittest.TestCase):
         # Removing more than the static, or changing clean music, is damage.
         torch.testing.assert_close(train.damage(clean - 0.5 * static, clean, x), -0.5 * static)
         torch.testing.assert_close(train.damage(clean + other, clean, clean), other)
+
+    def test_varied_music_and_pauses_for_training(self):
+        for seed in range(80200, 80206):
+            for make in (hard_audio.make_varied_example, hard_audio.make_pauses_example,
+                         hard_audio.make_bass_example, hard_audio.make_crunch_example):
+                x, clean = make(seed, 12)
+                self.assertEqual((len(x), len(clean)), (12 * SR, 12 * SR))
+                self.assertTrue(np.all(np.isfinite(x)) and np.all(np.isfinite(clean)))
+                self.assertGreater(np.std(clean), 0)
+        curve = hard_audio.play_and_pause(60 * SR, np.random.default_rng(0))
+        self.assertTrue(0.3 < np.mean(curve > 0.99) < 0.95 and np.mean(curve == 0) > 0.05)
+
+    def test_a_distorted_bass_has_more_highs(self):
+        f = np.fft.rfftfreq(12 * SR, 1 / SR)
+        for seed in (80210, 80211, 80212):
+            highs = []
+            for distorted in (False, True):
+                power = abs(np.fft.rfft(hard_audio.make_bass(seed, 12, distorted)[0])) ** 2
+                highs.append(power[f > 1000].sum() / power.sum())
+                self.assertGreater(power[(f > 30) & (f < 400)].sum() / power.sum(), 0.1)
+            self.assertGreater(highs[1], highs[0])
 
     def test_too_much_counts_only_large_changes_of_the_music(self):
         rng = torch.Generator().manual_seed(0)

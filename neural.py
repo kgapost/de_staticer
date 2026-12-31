@@ -247,7 +247,8 @@ class Elaborate(nn.Module):
 
 
 KINDS = ("elaborate", "live", "gentle", "gentler", "gentle_live", "gentler_live")
-LIVE_KINDS = ("live", "gentle_live", "gentler_live", "gentler_live_v2", "bigger_gentler_live")  # these follow the loudness, like the plugin
+# These follow the loudness, like the plugin.
+LIVE_KINDS = ("live", "gentle_live", "gentler_live", "bigger_gentler_live")
 
 
 def load(kind):
