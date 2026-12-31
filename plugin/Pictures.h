@@ -57,8 +57,11 @@ inline float xToHertz (juce::Rectangle<float> area, float x)
 // The settings of one band of the emphasis. Never shown: they connect the picture to the settings.
 struct BandSliders { juce::Slider gain, frequency, q; };
 
-// The emphasis on top of the heatmap ("area"), 0 dB in the middle: the curve of all bands together, and
-// a dot for every band that can be moved with the mouse. It turns red when the sound gets louder than 0 dB.
+inline juce::String decibels (double v) { return juce::String (v > 0.0 ? "+" : "") + juce::String (v, 1) + " dB"; }
+
+// The emphasis on top of the heatmap ("area"), +10 dB at the top and -16 dB at the bottom: the curve of all bands
+// together, and a dot for every band that can be moved with the mouse. As an equalizer, it turns red when the
+// sound gets louder than 0 dB.
 class EmphasisCurve
 {
 public:
@@ -69,6 +72,7 @@ public:
     explicit EmphasisCurve (std::array<BandSliders, count>& s) : sliders (s) {}
     BandSliders& of (int band) { return sliders[(size_t) band]; }
     int marked = -1;  // the band whose little window is open
+    bool isEqualizer = false;  // one hears it as an equalizer
 
     Bands settings() const
     {
@@ -95,7 +99,7 @@ public:
             tooLoud = warning > 0 ? juce::jmax (tooLoud, over) : over;
             warning = 2 * 30;
         }
-        else if (! isOn (bands))
+        else if (! isEqualizer || ! isOn (bands))
             warning = 0;
         else if (peak > 0.001f)  // -60 dB
             warning = juce::jmax (0, warning - 1);
@@ -119,7 +123,7 @@ public:
             float db = 0.0f;
             for (const auto& f : filters)
                 db += f.at (xToHertz (area, x));
-            const float y = juce::jlimit (area.getY(), area.getBottom(), toY (area, db));  // together they can be more than 16 dB
+            const float y = juce::jlimit (area.getY(), area.getBottom(), toY (area, db));  // together they can be more
             x == area.getX() ? line.startNewSubPath (x, y) : line.lineTo (x, y);
         }
         if (on)
@@ -131,6 +135,8 @@ public:
             g.setColour (colour().withAlpha (0.18f));
             g.fillPath (fill);
         }
+        g.setColour (colours::text.withAlpha (0.25f));
+        g.drawHorizontalLine (juce::roundToInt (toY (area, 0.0f)), area.getX(), area.getRight());
         // The dark edge keeps it visible on a bright heatmap.
         g.setColour (colours::surface.withAlpha (on ? 0.7f : 0.4f));
         g.strokePath (line, juce::PathStrokeType (on ? 4.0f : 3.0f));
@@ -172,7 +178,7 @@ public:
     {
         const auto p = mouse - grabbed;
         sideways.move (xToHertz (area, p.x));
-        upwards.move (juce::jlimit (-most, most, most * (area.getCentreY() - p.y) / (area.getHeight() / 2.0f - edge)));
+        upwards.move (juce::jlimit (lowestGain, highestGain, highestGain - (highestGain - lowestGain) * (p.y - area.getY() - edge) / (area.getHeight() - 2.0f * edge)));
     }
     void stop()
     {
@@ -192,9 +198,12 @@ public:
     }
 
 private:
-    static constexpr float most = 16.0f, edge = 8.0f;  // of the gain in dB, and the pixels above and below that
+    static constexpr float edge = 9.0f;  // pixels above the highest and below the lowest gain
 
-    static float toY (juce::Rectangle<float> area, float db) { return area.getCentreY() - (area.getHeight() / 2.0f - edge) * db / most; }
+    static float toY (juce::Rectangle<float> area, float db) 
+    {
+        return area.getY() + edge + (area.getHeight() - 2.0f * edge) * (highestGain - db) / (highestGain - lowestGain);
+    }
     void paintDot (juce::Graphics& g, juce::Rectangle<float> area, int band, bool on) const
     {
         const auto place = juce::Rectangle<float> (15.0f, 15.0f).withCentre (dot (area, band));
@@ -431,12 +440,12 @@ public:
 
     int band = 0;
     NumberField frequency { [] (double v) { return hertz (v); } },
-                gain { [] (double v) { return juce::String (v > 0.0 ? "+" : "") + juce::String (v, 1) + " dB"; } },
+                gain { [] (double v) { return decibels (v); } },
                 q { [] (double v) { return juce::String (v, 2); } };
     Ear ear;
 };
 
-// Top: the typical reduction, the same that Freeze takes. Below: a heatmap of the last 10 seconds, newest at the top.
+// Top: the average reduction, the same that Freeze takes. Below: a heatmap of the last 10 seconds, newest at the top.
 // The two lines are the limits of the reduction, and can be moved with the mouse. So can the emphasis on the heatmap.
 class ReductionPicture final : public juce::Component
 {
@@ -729,16 +738,17 @@ private:
 
     void paintHeader (juce::Graphics& g) const
     {
-        juce::String title = frozen ? (approximation.empty() ? "Reduction, frozen" : dipsTitle) : "Reduction, typical of the last 3 seconds";
+        juce::String title = frozen ? (approximation.empty() ? "Reduction, frozen" : dipsTitle) : "Reduction, average of the last 3 seconds";
         if (preview >= 0)
             title = "You hear only the area of: " + EmphasisCurve::name (preview);
         else if (overDot >= 0 || emphasis.isMoving())
-            title = "Emphasis: drag the dot.  Mouse wheel: Q.  Double-click: off";
+            title = emphasis.isEqualizer ? "Equalizer: drag the dot.  Mouse wheel: Q.  Double-click: off"
+                                         : "+6 dB reduces twice as much here, -6 dB half as much.  Wheel: Q";
         else if (hover >= 0.0f)
         {
             const float f = toFrequency (hover);
             const auto c = (size_t) juce::jlimit (0, columns - 1, (int) ((hover - curveArea().getX()) / curveArea().getWidth() * columns));
-            title = hertz (f) + ":  typical -" + juce::String (curve[c], 1) + " dB,  now -" + juce::String (newest[c], 1) + " dB";
+            title = hertz (f) + ":  average -" + juce::String (curve[c], 1) + " dB,  now -" + juce::String (newest[c], 1) + " dB";
         }
         g.setColour (colours::text);
         g.setFont (13.0f);
@@ -786,8 +796,9 @@ private:
         for (size_t c = 0; (int) c < numChannels; ++c)
             for (int b = 0; b < Reduction::bins; ++b)
                 now[(size_t) b] = juce::jmax (now[(size_t) b], reductions[c].shown (b));
+        amounts.set (strength, (float) low.getValue(), (float) high.getValue(), emphasis.settings());
         for (int b = 0; b < Reduction::bins; ++b)
-            now[(size_t) b] *= strength * partInRange ((float) b * 48000.0f / 2048.0f, (float) low.getValue(), (float) high.getValue());
+            now[(size_t) b] = juce::jmin (60.0f, now[(size_t) b] * amounts.applied[b]);
         for (int c = 0; c < columns; ++c)
             curve[(size_t) c] += 0.4f * (atColumn (now, c) - curve[(size_t) c]);  // a little smoother
     }
@@ -808,6 +819,7 @@ private:
     std::array<Reduction, 2>& reductions;
     juce::Slider &low, &high;
     EmphasisCurve& emphasis;
+    Amounts amounts;
     BandPanel panel;
     std::atomic<int>& preview;  // the band that one hears alone, or -1
     int panelRest = 0;  // how long the little window stays open

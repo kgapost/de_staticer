@@ -13,6 +13,8 @@
    Short peaks and standing tones are turned down.
 5. "movement" makes it live, like a real machine that is never quite the same, see Movement.
 
+With "whole" it returns the whole sound before the reduction, saturated and as loud as it was.
+
 plugin/Fill.h does exactly the same. Change both together.
 """
 from dataclasses import dataclass
@@ -53,10 +55,27 @@ class Settings:
     width: float = 0
     lows: float = 0  # -8 to 8 dB: a very gentle low shelf in front of the saturation
     quality: int = 2
-    strength: float = 100  # of the reduction that made the holes
-    fixed: bool = False  # a frozen reduction also cuts loud notes, so it may be filled more
+    amounts: object = 1  # how strong the reduction is that made the holes, for all or every frequency, see amounts() in clean.py
+    curve: object = None  # a frozen reduction: how loud every frequency still is, 0 to 1
+    memory_of: object = None  # a Memory from the plugin. Without it, a frozen reduction gets one from the whole sound
+    whole: bool = False
     movement: float = 0  # up to 200
     channel: int = 0  # 0 is left, 1 is right: they move differently
+
+
+@dataclass
+class Memory:
+    """What the fill has learnt about the music. Freeze keeps it, so the fill does not change any more."""
+    loudness: float  # the average power of the music
+    usual: object  # the usual level around every frequency
+    steady: object  # what standing tones get, in dB
+
+
+def ear(bins):
+    """How much louder a frequency counts for the ear, about like in LUFS. The same as earWeight() in plugin/Reduction.h."""
+    f = np.arange(bins) * SR / WINDOW
+    low, high = f**2 / (f**2 + 38**2), (f / 1500) ** 4
+    return low**2 * (1 + 2.5 * high) / (1 + high)
 
 
 def shape():
@@ -98,7 +117,7 @@ def spread(v, reach):
     return up + down - v
 
 
-def level_around(power, solid, reach, root):
+def level_around(power, solid, reach, root=0.1):
     """The level around every frequency, between the lower and the higher side.
 
     solid: how much a frequency counts, so the holes do not. root: 1 is the average, which the
@@ -325,23 +344,74 @@ def round_peaks(x, amount):
     return np.clip((usual + 1e-14) / (short + 1e-14), 1 / 16, 1) ** (amount / 2)
 
 
+def harmonics(copy, s, count):
+    """Saturate the copy. Returns its frequencies and the movement. The second transform comes LATE samples too late, like in the plugin."""
+    length = len(copy)
+    move, shift, trim = Movement(s.movement / 100, s.channel) if s.movement > 0 else None, None, 1
+    if move:
+        grid = np.arange(count + 1)
+        shift = np.interp(np.arange(length * s.quality) / (HOP * s.quality), grid, move.bias(grid * HOP / SR))
+        trim = move.trim()
+    rich = saturate(upsample(copy, s.quality), SR * s.quality, s.drive / 100, s.tone / 100, s.memory / 100, shift, trim)
+    rich = spectrum_of(np.pad(rich, (LATE * s.quality, 0)), s.quality)[:count]
+    return np.pad(rich, ((0, count - len(rich)), (0, 0))), move
+
+
+def finish(out, move, high, colour, loud, length, smooth, details):
+    """Back to sound. The grain gets its loudness from the sound "loud" at every moment, and its colour from the frequencies."""
+    if not move:
+        x = sound_of(out, length + LATE)[LATE:]
+        return x * round_peaks(x, smooth)
+    count = len(out)
+    x = sound_of(out * 10 ** (move.breath(np.arange(count) * HOP / SR, high) / 20), length + LATE)[LATE:]
+    grain = sound_of(move.grain(count, high) * colour * WINDOW / 2, length + LATE)[LATE:] * envelope(loud)
+    if details is not None:
+        details.update(grain=grain, still=x)
+    x = x + grain
+    grid = np.arange(count + 2) * HOP - DELAY % HOP
+    places = np.arange(length) - np.interp(np.arange(length), grid, move.delay(grid / SR))
+    return read_between(x, places) * round_peaks(x, smooth)
+
+
 def fill(before, after, s=Settings(), details=None):
-    length = len(before)
-    amount, drive, tone, memory, smooth, width, strength = (
-        v / 100 for v in (s.amount, s.drive, s.tone, s.memory, s.smooth, s.width, s.strength))
+    length, bins = len(before), np.arange(BINS)
+    amount, drive, tone, smooth, width = (v / 100 for v in (s.amount, s.drive, s.tone, s.smooth, s.width))
     amount *= min(1, s.drive / FADE) * 10 ** (LOUDER * max(drive - 1, 0) / 20)
-    if length == 0 or strength <= 0 or drive <= 0 or not np.any(after):
+    if length == 0 or not np.any(after) or not (s.whole or drive > 0):
         return np.zeros(length)
     old, new = spectrum_of(before), spectrum_of(after)
     count = len(new)
-    hops = np.pad(after, (0, count * HOP - length)).reshape(-1, HOP)
-    volume, music = volumes(np.mean(hops**2, axis=1))
+    hops = np.pad(before if s.whole else after, (0, count * HOP - length)).reshape(-1, HOP)
+    hops = np.mean(hops**2, axis=1)
+    volume, music = volumes(hops)
+    fixed, memory = s.curve is not None, s.memory_of
+    if fixed and not s.whole:
+        volume[:] = LOUDNESS / np.sqrt(max(1e-10, memory.loudness if memory else np.mean(hops[music])))
     volume = volume[:, None]
     old, new = old * volume, new * volume
-    power, bins = np.abs(new) ** 2, np.arange(BINS)
+    high = np.clip(np.log2(np.maximum(1, bins * SR / WINDOW) / 200) / np.log2(40), 0, 1)  # 200 Hz to 8 kHz
+    near = np.maximum(4, 0.12 * bins)
+    lows = 10 ** (s.lows / 20 / (1 + bins * SR / WINDOW / LOWS))
+    if s.whole:
+        rich, move = harmonics(sound_of(old * lows, length), s, count)
+        rich = rich / lows
+        power = np.abs(old) ** 2
+        loud, louder, n, match = 0.0, 0.0, 0, np.ones(count)
+        for k, (a, b) in enumerate(zip(power @ ear(BINS), np.abs(rich) ** 2 @ ear(BINS))):
+            if music[k]:
+                n += 1
+                loud += max(1 / 280, 1 / n) * (a - loud)
+                louder += max(1 / 280, 1 / n) * (b - louder)
+            if louder > 0:
+                match[k] = np.sqrt(loud / louder)
+        colour = np.sqrt(level_around(power + 1e-9, np.ones_like(power), near) / (power.sum(axis=1)[:, None] + 0.01)) if move else None
+        return finish(rich * match[:, None] / volume, move, high, colour, before, length, 0, details)
+    power = np.abs(new) ** 2
 
-    # 1. The holes, with slightly soft edges.
+    # 1. The holes, with slightly soft edges. A frozen reduction makes the same holes all the time.
     exact = np.maximum(0, 10 * np.log10((soft(np.abs(old) ** 2) + QUIET) / (soft(power) + QUIET)))
+    if fixed:
+        exact = np.tile(-20 * np.log10(np.maximum(1e-6, np.asarray(s.curve)[:BINS])), (count, 1))
     depth = exact.copy()
     if width > 0:
         keep = np.exp(-1 / (width * np.maximum(3, 0.06 * bins)))
@@ -353,68 +423,59 @@ def fill(before, after, s=Settings(), details=None):
     solid = 10 ** (-exact / 5) + 1e-6
 
     # 2. The copy, at the usual loudness.
-    deeper = 10 ** (-np.minimum(60, exact * min(8, 2 / strength - 1)) / 20)
+    amounts = np.broadcast_to(np.asarray(s.amounts, float), BINS) if np.ndim(s.amounts) == 0 else np.asarray(s.amounts)[:BINS]
+    deeper = 10 ** (-np.minimum(60, exact * np.clip(2 / np.maximum(0.01, amounts) - 1, 0, 8)) / 20)
     shelf = 10 ** (-SHELF / 20 / (1 + (10000 / np.maximum(1, bins * SR / WINDOW)) ** 8))
-    shelf = shelf * 10 ** (s.lows / 20 / (1 + bins * SR / WINDOW / LOWS))
-    copy = sound_of(new * deeper * shelf, length)
 
-    # 3. Its harmonics. The second transform comes LATE samples too late, like in the plugin.
-    move, shift, trim = Movement(s.movement / 100, s.channel) if s.movement > 0 else None, None, 1
-    if move:
-        grid = np.arange(count + 1)
-        shift = np.interp(np.arange(length * s.quality) / (HOP * s.quality), grid, move.bias(grid * HOP / SR))
-        trim = move.trim()
-    rich = saturate(upsample(copy, s.quality), SR * s.quality, drive, tone, memory, shift, trim)
-    rich = spectrum_of(np.pad(rich, (LATE * s.quality, 0)), s.quality)[:count]
-    rich = np.pad(rich, ((0, count - len(rich)), (0, 0)))
+    # 3. Its harmonics.
+    rich, move = harmonics(sound_of(new * deeper * shelf * lows, length), s, count)
 
     # 4. How loud: like the music around the hole, without its short peaks. More drive is added at the end.
-    near = np.maximum(4, 0.12 * bins)
-    root = 0.5 if s.fixed else 0.1
-    around = level_around(power + 1e-9, solid, near, root)
+    around = level_around(power + 1e-9, solid, near)
     offsets = np.arange(-BACK, LATER + 1)
     weights = np.exp(-0.5 * (offsets / (0.3 + 3 * smooth)) ** 2)
     padded = np.pad(around, ((BACK, LATER), (0, 0)), "edge")
     ceiling = sum(w * padded[BACK + o : BACK + o + count] for w, o in zip(weights / weights.sum(), offsets))
     ceiling = SAFE * np.minimum(around, ceiling)
-    usual, n = np.zeros(BINS), 0
-    target = np.zeros_like(ceiling)
-    for k in range(count):  # when the music gets quieter than usual, the fill gets even quieter
-        if music[k]:
-            n += 1
-            usual += max(1 / 140, 1 / n) * (ceiling[k] - usual)
-        target[k] = ceiling[k] * np.minimum(1, ceiling[k] / (usual + 1e-9)) ** EXPAND
+    usual = np.zeros_like(ceiling)
+    if fixed:
+        usual[:] = memory.usual if memory else ceiling[music].mean(axis=0)
+    else:
+        last, n = np.zeros(BINS), 0
+        for k in range(count):
+            if music[k]:
+                n += 1
+                last = last + max(1 / 140, 1 / n) * (ceiling[k] - last)
+            usual[k] = last
+    target = ceiling * np.minimum(1, ceiling / (usual + 1e-9)) ** EXPAND  # when the music gets quieter than usual, the fill gets even quieter
     own = spread(np.abs(rich) ** 2 * hole**2, near) / (spread(hole**2, near) + 1e-9)
-    beside = level_around(np.abs(rich) ** 2 + 1e-9, solid, near, root)
+    beside = level_around(np.abs(rich) ** 2 + 1e-9, solid, near)
     gain = np.sqrt(np.minimum(target / (own + 1e-9), 10 ** (LIFT / 10) * target / beside))
-    high = np.clip(np.log2(np.maximum(1, bins * SR / WINDOW) / 200) / np.log2(40), 0, 1)  # 200 Hz to 8 kHz
     tilt = -18 * ((tone - 0.5) * (1 - high) if tone > 0.5 else (0.5 - tone) * high)
     out = rich * hole * gain * 10 ** (tilt / 20)
 
     # 5. What stays at the same level for seconds sounds like static again, so it is turned down.
+    def standing(mean, logs):  # in dB
+        return -STEADY * np.clip(1 - 10 * (np.log10(mean) - logs) / 6, 0, 1)
+
     p = soft(np.abs(out) ** 2) + 1e-6
-    mean, logs, n = np.zeros(BINS), np.zeros(BINS), 0
-    for k in range(count):
-        if music[k]:
-            n += 1
-            mean += max(1 / 100, 1 / n) * (p[k] - mean)
-            logs += max(1 / 100, 1 / n) * (np.log10(p[k]) - logs)
-        if n:
-            moving = 10 * (np.log10(mean) - logs)  # 0 dB: always the same level
-            out[k] *= 10 ** (-STEADY / 20 * np.clip(1 - moving / 6, 0, 1))
+    if fixed:
+        steady = memory.steady if memory else standing(p[music].mean(axis=0), np.log10(p[music]).mean(axis=0))
+        out = out * 10 ** (np.asarray(steady) / 20)
+        if details is not None:
+            details.update(memory=Memory((LOUDNESS / volume[0, 0]) ** 2, usual[0], steady))
+    else:
+        mean, logs, n = np.zeros(BINS), np.zeros(BINS), 0
+        for k in range(count):
+            if music[k]:
+                n += 1
+                mean += max(1 / 100, 1 / n) * (p[k] - mean)
+                logs += max(1 / 100, 1 / n) * (np.log10(p[k]) - logs)
+            if n:
+                out[k] *= 10 ** (standing(mean, logs) / 20)
     if details is not None:
         details.update(hole=hole, around=around, volume=volume, rich=rich, out=out)
-    if not move:
-        x = sound_of(out / volume, length + LATE)[LATE:]
-        return amount * x * round_peaks(x, smooth)
 
-    # 6. The movement. The grain gets its loudness from the music at every moment, and its colour from the holes.
-    x = sound_of(out / volume * 10 ** (move.breath(np.arange(count) * HOP / SR, high) / 20), length + LATE)[LATE:]
-    colour = hole * np.sqrt(target / (power.sum(axis=1)[:, None] + 0.01)) * WINDOW / 2
-    grain = sound_of(move.grain(count, high) * colour, length + LATE)[LATE:] * envelope(after)
-    if details is not None:
-        details.update(grain=grain, still=x)
-    x = x + grain
-    grid = np.arange(count + 2) * HOP - DELAY % HOP
-    places = np.arange(length) - np.interp(np.arange(length), grid, move.delay(grid / SR))
-    return amount * read_between(x, places) * round_peaks(x, smooth)
+    # 6. The movement.
+    colour = hole * np.sqrt(target / (power.sum(axis=1)[:, None] + 0.01))
+    return amount * finish(out / volume, move, high, colour, after, length, smooth, details)

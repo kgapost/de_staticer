@@ -24,7 +24,7 @@ using Curve = std::array<float, Reduction::bins>;  // reduction in dB for every 
 // For an EQ with few bands: the bells that come closest to the whole curve.
 inline std::vector<Dip> findDips (const Curve& wanted, int most = 4)
 {
-    constexpr float step = 48000.0f / 2048.0f, smallest = 3.0f;
+    constexpr float step = 48000.0f / 2048.0f, smallest = 1.0f;
     constexpr int bins = Reduction::bins;
     std::vector<Dip> dips;
     std::vector<Curve> parts;  // what every dip does

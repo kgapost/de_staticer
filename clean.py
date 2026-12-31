@@ -9,8 +9,9 @@
     python clean.py song.wav --pause -40        only much quieter moments count as a pause
     python clean.py song.wav --low 200 --high 8000   only reduce between 200 Hz and 8 kHz
     python clean.py song.wav --attack 20        the start of every note passes without reduction
-    python clean.py song.wav --emphasis-bell 6 1800 2   listen harder around 1.8 kHz (dB, Hz, Q)
+    python clean.py song.wav --emphasis-bell 6 1800 2   reduce twice as much around 1.8 kHz (dB, Hz, Q)
     python clean.py song.wav --fill-drive 50    fill the holes with harmonics of the music
+    python clean.py song.wav --auto-gain        about as loud as before
     python clean.py song.wav --freeze           one fixed EQ: the typical reduction of the file
     python clean.py song.wav --listen-removed   also writes cleaned/song_removed.wav
 
@@ -21,6 +22,8 @@ Methods:
     gentler      hardly ever changes the music by more than 1 dB, but leaves more static in
     elaborate    only the elaborate network
     still_peaks  only still peaks (the gentlest, hardly touches the music)
+    equalizer    removes nothing: the emphasis is an ordinary equalizer
+    saturator    removes nothing: the fill settings saturate the whole sound
 
 The settings are the same as in the plugin. In Reaper, "reaper/De-Static (offline).lua" copies
 them from the plugin on the track.
@@ -43,7 +46,7 @@ from wav import read_channels, write_wav
 
 HERE = Path(__file__).parent
 SR = 48000  # the networks only know this sample rate
-METHODS = ("combined", "live", "gentle", "gentler", "elaborate", "still_peaks")
+METHODS = ("combined", "live", "gentle", "gentler", "elaborate", "still_peaks", "equalizer", "saturator")
 
 # The networks were trained on short clips and get weaker in long ones. So long audio is
 # cut into pieces. Each piece starts earlier, so the network can listen before it counts.
@@ -109,14 +112,14 @@ def limits(low, high):
     return np.clip(1 - below, 0, 1) * np.clip(1 - above, 0, 1)
 
 
-def soften(x, y, strength, low=30, high=20000):
+def soften(x, y, strength, low=30, high=20000, emphasis=()):
     """Apply only a part of the correction from x to y (both at 48 kHz). 1 is all of it.
 
     Every correction is scaled in dB: with 0.5, a frequency that was turned down by 30 dB
     is turned down by 15 dB. A mix with the original would leave only 6 dB.
-    Outside of low and high (in Hz) nothing is corrected.
+    Outside of low and high (in Hz) nothing is corrected. emphasis: see amounts().
     """
-    amount = strength * limits(low, high)
+    amount = amounts(strength, low, high, emphasis)
     if np.all(amount == 1) or len(x) == 0:
         return y
     import torch
@@ -125,10 +128,11 @@ def soften(x, y, strength, low=30, high=20000):
     return to_audio(weaken(before, after, torch.from_numpy(amount)), len(x))[0].numpy()
 
 
-def typical_reduction(x, y, pause_db=PAUSE_DB):
+def typical_reduction(x, y, pause_db=PAUSE_DB, amount=1):
     """The typical correction from x to y in dB for every frequency, without the pauses.
 
-    It was stronger for a quarter of the time, like in plugin/Reduction.h: change both together."""
+    It is the one fixed EQ that leaves every frequency exactly as loud as the correction does, if both
+    are scaled by "amount" (see amounts()). Like look() in plugin/Reduction.h: change both together."""
     import torch
     from neural import block_powers, music_power, to_spectrum
     if not np.any(x):
@@ -138,20 +142,23 @@ def typical_reduction(x, y, pause_db=PAUSE_DB):
     music = block_powers(x)[0][0] >= 10 ** (pause_db / 10) * power
     # The small number leaves out what is too quiet to be heard, like decibels() in plugin/Cleaner.cpp.
     before, after = (to_spectrum(v * 0.1 / np.sqrt(power))[0, music].abs() ** 2 + 1e-4 for v in (x, y))
-    return torch.quantile(torch.clamp(10 * torch.log10(before / after), min=0), 0.75, dim=0).numpy()
+    ratio = after / before
+    amount = torch.as_tensor(np.maximum(0.05, amount) * np.ones(1025))
+    left = (before * ratio ** torch.where(ratio > 1, amount.clamp(max=1), amount)).sum(0) / before.sum(0)
+    return torch.clamp(-10 * torch.log10(left) / amount, 0, 60).numpy()
 
 
-def fixed_eq(x, reduction, strength, low, high):
+def fixed_eq(x, reduction, strength, low, high, emphasis=()):
     """Turn every frequency down by the same amount all the time. reduction is in dB."""
     import torch
     from neural import to_audio, to_spectrum
     reduction = np.pad(np.clip(reduction, 0, 60), (0, 1025 - len(reduction)))
-    gain = 10 ** (-reduction * strength * limits(low, high) / 20)
+    gain = 10 ** (-reduction * amounts(strength, low, high, emphasis) / 20)
     return to_audio(to_spectrum(torch.from_numpy(np.asarray(x, float))[None]) * torch.from_numpy(gain), len(x))[0].numpy()
 
 
 def band_filter(kind, gain, freq, q):
-    """One band of the emphasis: a "low shelf", "bell" or "high shelf". Returns three numbers for the way in and three for the way back."""
+    """One band of the emphasis: a "low shelf", "bell" or "high shelf". Returns the numbers of the filter above and below the line."""
     a, w = 10 ** (gain / 40), 2 * np.pi * freq / SR
     c, alpha = np.cos(w), np.sin(w) / (2 * q)
     if kind == "bell":
@@ -162,22 +169,41 @@ def band_filter(kind, gain, freq, q):
             (down + slope, way * -2 * (a - 1 + way * (a + 1) * c), down - slope))
 
 
-def emphasize(x, bands, back=False):
-    """Make some areas louder or quieter, or do exactly the opposite with back.
+def emphasis_curve(bands, size):
+    """What the bands (kind, gain in dB, frequency, Q) do at size // 2 + 1 frequencies, with the phase."""
+    z = np.exp(-2j * np.pi * np.fft.rfftfreq(size))
+    curve = np.ones(len(z), complex)
+    for band in bands:
+        if band[1] != 0:
+            above, below = (first + second * z + third * z**2 for first, second, third in band_filter(*band))
+            curve *= above / below
+    return curve
 
-    bands: a list of (kind, gain in dB, frequency, Q). The same as plugin/Emphasis.h, for one channel at
-    48 kHz: change both together.
-    """
-    bands = [b for b in bands if b[1] != 0]
-    if not bands or len(x) == 0:
+
+def amounts(strength, low=30, high=20000, emphasis=()):
+    """What the correction of every frequency is multiplied by, in dB. An emphasis of +6 dB makes it twice as strong.
+
+    The same as Amounts in plugin/Reduction.h: change both together."""
+    return strength * limits(low, high) * np.abs(emphasis_curve(emphasis, 2048))
+
+
+def equalize(x, bands):
+    """The emphasis as an ordinary equalizer, for one channel at 48 kHz. The same as Equalizer in plugin/Emphasis.h."""
+    if all(b[1] == 0 for b in bands) or len(x) == 0:
         return x
     size = 2 ** int(np.ceil(np.log2(len(x) + 4 * SR)))  # some silence at the end, so it does not wrap around
-    z = np.exp(-2j * np.pi * np.fft.rfftfreq(size))
-    curve = 1
-    for band in bands:
-        louder, normal = (first + second * z + third * z**2 for first, second, third in band_filter(*band))
-        curve = curve * louder / normal
-    return np.fft.irfft(np.fft.rfft(x, size) * (1 / curve if back else curve), size)[: len(x)]
+    return np.fft.irfft(np.fft.rfft(x, size) * emphasis_curve(bands, size), size)[: len(x)]
+
+
+def makeup(before, after, sr):
+    """The auto gain: what makes "after" about as loud as "before" for the ear, for all channels (samples, channels) together."""
+    def loudness(x):
+        return sum(np.sum(np.abs(np.fft.rfft(part * np.hanning(4096))) ** 2 * weight)
+                   for c in x.T for part in np.lib.stride_tricks.sliding_window_view(np.pad(c, (0, 4096)), 4096)[::2048])
+    f = np.fft.rfftfreq(4096, 1 / sr)
+    weight = np.interp(f, np.arange(1025) * SR / 2048, fill.ear(1025))
+    old, new = loudness(before), loudness(after)
+    return float(np.clip(np.sqrt(old / new), 0.25, 4)) if old > 0 and new > 0 else 1.0
 
 
 def attack_gate(x, sr, attack):
@@ -219,15 +245,28 @@ def attack_gate(x, sr, attack):
 
 
 def clean_channel(x, sr, method, model=None, strength=1, pause_db=PAUSE_DB, low=30, high=20000,
-                  freeze=False, frozen=None, emphasis=(), filling=None):
+                  freeze=False, frozen=None, emphasis=(), filling=None, details=None):
     """Clean one channel of any sample rate.
 
     freeze applies the typical reduction of the whole file as a fixed EQ. frozen is such an EQ
-    from the plugin, in dB. Then the method does not matter. emphasis: the bands for emphasize().
+    from the plugin, in dB. Then the method does not matter. emphasis: the bands for amounts().
     filling is a fill.Settings: the holes are filled with harmonics of the music.
+    details gets the result without the fill as "bare".
     """
-    original = resample(x, sr, SR)
-    before = y = emphasize(original, emphasis)
+    original = y = resample(x, sr, SR)
+
+    def back(y):  # only the change is converted back, so everything else stays exactly as it was
+        return y if sr == SR else x + resample(y - original, SR, sr)[: len(x)]
+
+    details = {} if details is None else details
+    if method in ("equalizer", "saturator"):
+        if method == "equalizer":
+            y = equalize(y, emphasis)
+        elif filling is not None:
+            wet = filling.amount / 100 * min(1, filling.drive / fill.FADE)
+            y = y + wet * (fill.fill(y, y, replace(filling, whole=True, curve=None)) - y)
+        details["bare"] = back(y)
+        return details["bare"]
     if frozen is None:
         if method in ("combined", "live", "gentle", "still_peaks"):
             from still_peaks import clean_up
@@ -235,19 +274,17 @@ def clean_channel(x, sr, method, model=None, strength=1, pause_db=PAUSE_DB, low=
         if model is not None:
             y = run_network(y, model, pause_db)
         if freeze:
-            frozen = typical_reduction(before, y, pause_db)
-    fixed = frozen is not None
-    if not fixed:
-        y = soften(before, y, strength, low, high)
+            frozen = typical_reduction(original, y, pause_db, amounts(strength, low, high, emphasis))
+    curve = None
+    if frozen is None:
+        y = soften(original, y, strength, low, high, emphasis)
     else:
-        y = fixed_eq(before, frozen, strength, low, high)
-    y = emphasize(y, emphasis, back=True)
-    if filling is not None:
-        y = y + fill.fill(original, y, replace(filling, strength=100 * strength, fixed=fixed))
-    if sr == SR:
-        return y
-    # Only the change is converted back, so everything else stays exactly as it was.
-    return x + resample(y - original, SR, sr)[: len(x)]
+        y = fixed_eq(original, frozen, strength, low, high, emphasis)
+        curve = 10 ** (-frozen[: fill.BINS] * amounts(strength, low, high, emphasis)[: fill.BINS] / 20)
+    details["bare"] = back(y)
+    if filling is None or strength <= 0:
+        return details["bare"]
+    return back(y + fill.fill(original, y, replace(filling, amounts=amounts(strength, emphasis=emphasis), curve=curve)))
 
 
 def clean_file(path, target, removed, args, model):
@@ -255,17 +292,23 @@ def clean_file(path, target, removed, args, model):
     x, sr = read_channels(path)
     if not np.all(np.isfinite(x)):
         raise ValueError(f"{path}: contains invalid samples")
-    curves = [None] * x.shape[1]
+    curves = [(None, None)] * x.shape[1]
     if args.frozen:
         curves = plugin_settings.frozen_reduction(args.frozen)
         curves = [curves[min(c, len(curves) - 1)] for c in range(x.shape[1])]
     filling = fill.Settings(args.fill_amount, args.fill_drive, args.fill_tone, args.fill_memory, args.fill_smooth, args.fill_width,
                             args.fill_lows, quality=4, movement=args.fill_movement) if args.fill_drive > 0 else None
-    y = np.stack([clean_channel(c, sr, args.method, model, args.strength / 100, args.pause, args.low, args.high,
-                                args.freeze, curve, emphasis_bands(args), filling and replace(filling, channel=number))
-                  for number, (c, curve) in enumerate(zip(x.T, curves))], axis=1)
-    y = x + args.mix / 100 * attack_gate(x, sr, args.attack)[:, None] * (y - x)
-    write_wav(target, y, sr)
+    parts = [{} for _ in curves]
+    y = np.stack([clean_channel(c, sr, args.method, model, args.strength / 100, args.pause, args.low, args.high, args.freeze, curve,
+                                emphasis_bands(args), filling and replace(filling, channel=number, memory_of=memory), parts[number])
+                  for number, (c, (curve, memory)) in enumerate(zip(x.T, curves))], axis=1)
+    cleans = args.method not in ("equalizer", "saturator")
+    share = args.mix / 100 * (attack_gate(x, sr, args.attack)[:, None] if cleans else 1)
+    y = x + share * (y - x)
+    gain = 1.0
+    if args.auto_gain and args.method != "saturator":  # the saturator is as loud as before anyway
+        gain = makeup(x, x + share * (np.stack([p["bare"] for p in parts], axis=1) - x), sr)
+    write_wav(target, gain * y, sr)
     if removed:
         write_wav(removed, x - y, sr)
     return len(x) / sr, x.shape[1]
@@ -277,7 +320,7 @@ def emphasis_bands(args):
 
 
 def load_model(method):
-    if method == "still_peaks":
+    if method in ("still_peaks", "equalizer", "saturator"):
         return None
     import neural
     return neural.load("elaborate" if method == "combined" else method)
@@ -315,8 +358,8 @@ def add_settings(parser):
                         help="the start of every note passes without reduction for this long (0 to 50, default: 0)")
     three = {"nargs": 3, "type": float, "metavar": ("DB", "HZ", "Q")}
     parser.add_argument("--emphasis-bell", action="append", **three,
-                        help="make one area louder before the network, and as much quieter after it, or the opposite below 0 dB "
-                             "(-16 to 16 dB, 30 to 20000 Hz, Q 0.3 to 20). Use it again for more bells")
+                        help="reduce more or less in one area: 6 dB makes every correction there twice as strong, -6 dB half as strong "
+                             "(-16 to 10 dB, 30 to 20000 Hz, Q 0.3 to 20). Use it again for more bells")
     parser.add_argument("--emphasis-low-shelf", **three, help="the same for everything below a frequency (Q 0.3 to 2, 0.7 is normal)")
     parser.add_argument("--emphasis-high-shelf", **three, help="the same for everything above a frequency (Q 0.3 to 2, 0.7 is normal)")
     for name, normal, text in (("drive", 0, "fill the holes with harmonics of the music: 0 is off, up to 100 they get denser, up to 200 also louder than the music"),
@@ -328,6 +371,8 @@ def add_settings(parser):
         parser.add_argument(f"--fill-{name}", type=float, default=normal, metavar="PERCENT", help=f"{text} (default: {normal})")
     parser.add_argument("--fill-lows", type=float, default=0, metavar="DB",
                         help="a very gentle low shelf in front of the saturation of the fill (-8 to 8, default: 0)")
+    parser.add_argument("--auto-gain", action="store_true",
+                        help="make the result about as loud as the input. The fill does not count")
     parser.add_argument("--freeze", action="store_true",
                         help="apply the typical reduction of the whole file as a fixed EQ")
     parser.add_argument("--frozen", type=Path, metavar="FILE",
@@ -351,8 +396,8 @@ def check_settings(parser, args):
         parser.error("--fill-lows must be between -8 and 8")
     for kind, gain, freq, q in emphasis_bands(args):
         most = 20 if kind == "bell" else 2
-        if not (-16 <= gain <= 16 and 30 <= freq <= 20000 and 0.3 <= q <= most):
-            parser.error(f"the {kind} of the emphasis needs -16 to 16 dB, 30 to 20000 Hz and a Q of 0.3 to {most}, in this order")
+        if not (-16 <= gain <= 10 and 30 <= freq <= 20000 and 0.3 <= q <= most):
+            parser.error(f"the {kind} of the emphasis needs -16 to 10 dB, 30 to 20000 Hz and a Q of 0.3 to {most}, in this order")
 
 
 def main():

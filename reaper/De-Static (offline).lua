@@ -3,10 +3,10 @@
 -- Install: Actions > Show action list > New action > Load ReaScript. Leave this file in its
 -- folder, because it needs the Python files next to it. Run setup.bat once before.
 
--- Method can also be live, elaborate or still_peaks: see clean.py.
+-- Method can also be live, elaborate or still_peaks, and equalizer or saturator remove nothing: see clean.py.
 local TITLE = "De-Static (offline)"
 local FIELDS = "combined / gentle / gentler,Strength (%),Mix (%),Pause threshold (dB)," ..
-  "Low limit (Hz),High limit (Hz),Attack (ms),Freeze (y/n),Save removed sound (y/n)," ..
+  "Limits: low high (Hz),Auto gain (y/n),Attack (ms),Freeze (y/n),Save removed sound (y/n)," ..
   "Bypass plugin after (y/n),Emphasis low shelf (dB Hz Q),Emphasis bell 1 (dB Hz Q)," ..
   "Emphasis bell 2 (dB Hz Q),Emphasis bell 3 (dB Hz Q),Emphasis high shelf (dB Hz Q)," ..
   "Fill: drive (0 = off) amount tone memory smooth width low-shelf movement,extrawidth=160"
@@ -62,11 +62,13 @@ local function find_plugin(object, prefix)
         bands[i] = number(name .. " gain") .. " " .. number(name .. " frequency") .. " " .. number(name .. " Q")
       end
       return {
-        method = ({ Gentle = "gentle", Gentler = "gentler" })[text("Mode")] or "combined",
+        method = ({ Equalizer = "equalizer", Saturator = "saturator" })[text("Function")] or
+                 ({ Gentle = "gentle", Gentler = "gentler" })[text("Mode")] or "combined",
+        gain = call("_GetParamNormalized", fx, params["Auto gain"]) > 0.5,
         strength = number("Strength"), pause = number("Pause threshold"),
         low = number("Low limit"), high = number("High limit"), attack = number("Attack"),
         bands = table.concat(bands, ","),
-        freeze = call("_GetParamNormalized", fx, params["Freeze"]) > 0.5,
+        freeze = call("_GetParamNormalized", fx, params["Freeze"]) > 0.5 and text("Function") == "Remove static",
         fill = table.concat({ number("Fill drive"), number("Fill amount"), number("Fill tone"), number("Fill memory"),
           number("Fill smooth"), number("Fill width"), number("Fill low shelf"), number("Fill movement") }, " "),
         state = function()
@@ -83,9 +85,9 @@ local function ask(plugin, names)
   local bands = {}
   for i, b in ipairs(BANDS) do bands[i] = table.concat(b, " ", 3) end
   local from = plugin or { method = "combined", strength = "100", pause = "-30", low = "30",
-                           high = "20000", attack = "0", bands = table.concat(bands, ","), freeze = false, fill = "0 100 50 50 50 0 0 0" }
+                           high = "20000", attack = "0", bands = table.concat(bands, ","), freeze = false, gain = true, fill = "0 100 50 50 50 0 0 0" }
   local function yes(b) return b and "y" or "n" end
-  local values = table.concat({ from.method, from.strength, "100", from.pause, from.low, from.high, from.attack,
+  local values = table.concat({ from.method, from.strength, "100", from.pause, from.low .. " " .. from.high, yes(from.gain), from.attack,
                                 yes(from.freeze), "n", yes(plugin), from.bands, from.fill }, ",")
   local title = TITLE .. ": " .. names .. (plugin and "" or " (no plugin found, normal settings)")
   local ok, answer = reaper.GetUserInputs(title, 16, FIELDS, values)  -- Reaper has no more than 16
@@ -94,7 +96,8 @@ local function ask(plugin, names)
   for value in (answer .. ","):gmatch("([^,]*),") do a[#a + 1] = value:match("^%s*(.-)%s*$") end
   local function is_yes(text) return text:lower():sub(1, 1) == "y" end
   local options = { "--method", a[1], "--strength", a[2], "--mix", a[3], "--pause=" .. a[4],
-                    "--low", a[5], "--high", a[6], "--attack", a[7] }
+                    "--low", a[5]:match("^%S+") or "30", "--high", a[5]:match("^%S+%s+(%S+)") or "20000", "--attack", a[7] }
+  if is_yes(a[6]) then options[#options + 1] = "--auto-gain" end
   for i, b in ipairs(BANDS) do
     options[#options + 1] = b[2]
     for value in a[10 + i]:gmatch("%S+") do options[#options + 1] = value end
@@ -186,7 +189,7 @@ local function main()
     local p = work.plugin
     work.key = "none"
     if p then
-      work.key = table.concat({ p.method, p.strength, p.pause, p.low, p.high, p.attack, p.bands, p.fill }, "|")
+      work.key = table.concat({ p.method, p.strength, p.pause, p.low, p.high, tostring(p.gain), p.attack, p.bands, p.fill }, "|")
       -- A frozen reduction belongs to one plugin.
       if p.freeze then work.key = work.key .. work.owner .. p.state() end
     end

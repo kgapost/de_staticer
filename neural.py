@@ -109,10 +109,14 @@ def slow_average(level, rule=None):
 
 
 def weaken(before, after, strength):
-    """Scale every change from one spectrum to another in dB (0 = nothing, 1 = all of it)."""
+    """Scale every change from one spectrum to another in dB (0 = nothing, 1 = all of it, 2 = twice as much).
+
+    Above 1, only what makes it quieter gets stronger. The same as correct() in plugin/Cleaner.cpp."""
     ratio = (after.abs() + 1e-9) / (before.abs() + 1e-9)
     turn = torch.angle(after * before.conj())
-    return before * torch.polar(ratio**strength, strength * turn)
+    strength = torch.as_tensor(strength, dtype=ratio.dtype, device=ratio.device)
+    less = strength.clamp(max=1)
+    return before * torch.polar(ratio ** torch.where(ratio > 1, less, strength), less * turn)
 
 
 def block_powers(x):

@@ -49,24 +49,35 @@ A VST3 plugin for mono and stereo, at 48 or 96 kHz. It is tested on Windows. To 
 | **Attack** | Lets the first 0 to 50 ms of every note through without reduction, static included. It needs a clear pick: it found 39 of 41 notes in the test riffs, but only about half in chords and leads. |
 | **Pause threshold** | The white line in the level meter. Sound this much quieter than the music (-30 dB at first) is cleaned, but not learnt from. Move it up if your pauses are noisy, and down if very quiet playing is taken for a pause. |
 | **Low / High limit** | The two vertical lines in the picture. Nothing is reduced below and above them. |
-| **Emphasis** | An equalizer in front of the network, and its exact opposite after it. Where it is louder, the network finds more. Where it is quieter, it removes less of a resonance. It has five bands of up to 16 dB, the dots on the heatmap: a low shelf (L), three bells (1, 2, 3) and a high shelf (H). Drag a dot for frequency and gain, use the mouse wheel for Q, and double-click it to switch it off. It turns red and shows **CLIP** when the louder sound goes over 0 dB. The warning goes out after 2 seconds of sound without clipping. |
+| **Emphasis** | Sets how strong the reduction is in each area: +6 dB makes it twice as strong, -6 dB half as strong (+10 dB: 3 times, -16 dB: a sixth). It has five bands, the dots on the heatmap: a low shelf (L), three bells (1, 2, 3) and a high shelf (H). Drag a dot for frequency and gain, use the mouse wheel for Q, and double-click it to switch it off. It also works with Freeze. |
 | **The ear** | Move the mouse close to a dot, and a little window shows its frequency, gain and Q. Drag these numbers up or down, or double-click them to type. With the ear you hear only the area of this band, as it comes in, or with Delta what is removed there. Click it to switch it on or off, or hold it. Drag the dot meanwhile to search for a resonance. It is never rendered, and it ends when you close the window. |
 | **Fill drive** | Fills the holes that the reduction made with harmonics of the music itself, see below. 0 switches it off. Up to 100% they get denser and stay below the music, up to 200% they also get louder than it. The line **Fill settings** opens the rest. |
-| **Freeze** | Keeps the reduction as the curve shows it, as a fixed EQ. It is saved with the project. Mode has no effect on it. |
+| **Emphasis as equalizer** | Turns the plugin into an EQ. You hear the emphasis curve on the sound that comes in, and nothing else is done. The curve turns red and shows **CLIP** when the result goes over 0 dB, until 2 seconds have passed without it. It is only a warning: nothing is cut off inside the plugin. |
+| **Fill drive as saturator** | Turns the plugin into a saturator. Fill drive and the Fill settings work on the whole sound that comes in, and Amount mixes it. It stays about as loud as the input. Smooth and Width do nothing here, and nothing above 19.9 kHz is left in the saturated sound. |
+| **Auto gain** | Makes the result about as loud as the input (12 dB up or down at most), so Bypass is a fair comparison. It is on at first. It ignores the fill, so a drive above 100% still gets louder. |
+| **Freeze** | Keeps the reduction as the curve shows it, as a fixed EQ. The tone stays the same as just before. The fill then uses the frozen curve too. It is saved with the project. Mode has no effect on it. |
 | **Delta** | You hear only what is removed. It is not saved, so nobody renders with it by accident. |
 | **Export...** | Turns the frozen reduction into a normal EQ, see below. |
 
-The curve at the top shows the typical reduction of the last 3 seconds: it was stronger for a quarter of the time. The heatmap below it shows the last 10 seconds. Brighter means more reduction. The emphasis lies on top of it, with 0 dB in the middle, so you can put it exactly on a resonance. Double-click a line or slider to reset it, and drag the bottom right corner to resize the window.
+The curve at the top shows the average reduction of the last 3 seconds. Loud moments count more. The heatmap below it shows the last 10 seconds. Brighter means more reduction. The emphasis lies on top of it, so you can put it exactly on a resonance. Double-click a line or slider to reset it, and drag the bottom right corner to resize the window.
 
-**Freeze** is best for resonances (95% removed on `chords1_resonance`, 71% without it). Like every fixed EQ it also cuts notes that run into it: on `lead1_mixed` the music lost was 18.7 dB instead of 1.9. For tones, use less Strength.
+The two "as" buttons are saved and rendered, unlike Delta. The window says when no static is removed.
 
-**Emphasis** helps with resonances, if it is narrow and in the right place. In the test files, one bell of 10 dB with Q 12 at the strongest static removed 67% of the resonances instead of 57%, and 1.5 dB of music instead of 0.5. For tones it did more harm than good (error -21.3 dB instead of -29.9), and also for clean music. With `clean.py` and `combined` it was 72% instead of 59%, but 2.5 dB of music instead of 0.6. More than 10 dB was not better: 16 dB removed 64% and 2.1 dB of music. So use it only where you hear a resonance that stays, and listen to Delta.
+**Freeze** is best for resonances. A fixed EQ cannot follow the notes like the live network, so it removes fewer tones. If it cuts too little, raise the emphasis at that place. Emphasis everywhere is like more Strength: it removes more static and more music. On average over the 24 test files with static, and 6 without:
 
-Negative emphasis makes the network leave a resonance alone: with -16 dB and Q 4 it removed 31% instead of 57%. It hardly changes what happens to tones, and it does not protect clean music. Strength and the Low / High limits are better for that. CLIP is a warning only: the plugin calculates with 32-bit float, so nothing is really cut off. With Freeze on, emphasis changes nothing.
+| | Static removed | Resonances removed | Music lost | Error | Harm to clean music |
+|---|---|---|---|---|---|
+| Live | 60% | 57% | 1.2 dB | -23.2 dB | -43.1 dB |
+| Live, emphasis +6 dB everywhere | 73% | 72% | 2.9 dB | -22.8 dB | -39.0 dB |
+| Live, emphasis -6 dB everywhere | 35% | 33% | 0.7 dB | -22.4 dB | -48.6 dB |
+| Live, fill drive 50% | 56% | 50% | 1.0 dB | -23.2 dB | -44.2 dB |
+| Frozen | 36% | 66% | 1.0 dB | -21.7 dB | -49.5 dB |
+| Frozen, emphasis +6 dB everywhere | 45% | 83% | 2.3 dB | -21.4 dB | -44.0 dB |
+| Frozen, fill drive 50% | 33% | 57% | 0.8 dB | -21.6 dB | -51.2 dB |
 
 **Fill drive** saturates a copy of the cleaned sound like a tape machine and a transformer. The copy gets much deeper holes first, so no static is left in it. Only the new harmonics that fall into the holes are added, as much as the hole is deep. They follow the music around the hole. Below 10% drive they also get quieter, down to nothing at 0.
 
-Up to 100% drive the fill always stays below the music around the hole. This sounds natural, but it is so mild that the music mostly hides it: in six test files it was 20 to 52 dB below the music, and 50 or 100% drive made no difference to that. From 100 to 200% it gets up to 24 dB louder (150%: 12 dB) and is saturated more, so you clearly hear it over the music. Look at the level of the track there, and use **Amount** if you want the dense sound but less of it.
+Up to 100% drive the fill stays below the music around the hole. This sounds natural, but it is so mild that the music mostly hides it. From 100 to 200% it gets up to 24 dB louder (150%: 12 dB) and is saturated more, so you clearly hear it over the music. Look at the level of the track there, and use **Amount** if you want the dense sound but less of it.
 
 | Setting | What it does |
 |---|---|
@@ -80,16 +91,7 @@ Up to 100% drive the fill always stays below the music around the hole. This sou
 | **Playback / Rendering** | Light is ADAA only, High adds 2x and Highest 4x oversampling. The delay is the same. |
 | **Listen to fill** | You hear only the fill. It is not saved. |
 
-On average over the 24 test files with static, with the normal settings:
-
-| | Live | Live, filled | Frozen | Frozen, filled |
-|---|---|---|---|---|
-| Distance from the clean music in the holes | 3.5 dB | 3.2 dB | 6.5 dB | 5.0 dB |
-| Music lost | 1.2 dB | 1.0 dB | 9.5 dB | 6.4 dB |
-| Static removed | 60% | 56% | 70% | 63% |
-| Error | -23.2 dB | -23.1 dB | -15.5 dB | -16.1 dB |
-
-So it is worth most with Freeze, where the holes are deep. "Static removed" gets lower because it counts everything that is louder than the clean music, also the fill. The fill does not stand still like static: how alike its spectrum stays for about a second is 0.67 to 0.72 (the music that belongs there 0.66 to 0.67, a steady tone 1.00). Its short peaks are lower than in the missing music. Nobody has compared it by ear in a careful test yet. An equalizer from Export does not fill anything.
+"Static removed" gets lower with the fill because it counts everything that is louder than the clean music, also the fill. With Freeze, the fill uses the frozen curve and the loudness it knew at that moment, so it does not learn again when you jump to another place. Only **Movement** still moves. Nobody has compared the fill by ear in a careful test yet. An equalizer from Export does not fill anything.
 
 **Movement** has five parts. None of them touches the music itself, only the fill:
 
@@ -101,7 +103,7 @@ So it is worth most with Freeze, where the holes are deep. "Static removed" gets
 
 In mono, the highs of the fill get a bit quieter. Up to 100% drive, the fill can get louder than the music around the hole for a moment. The randomness belongs to the place in the song, so rendering the same part again gives exactly the same sound. A render that starts at another place gets other grain. `clean.py` counts the time from the start of the file, so it does not move exactly like the plugin.
 
-**Export** turns the frozen reduction into bands of a normal equalizer. Pro-Q 4 gets one band for every resonance, also the small ones, so you can listen to each of them and switch off or change what you do not like. The white line and its dots show them. Only what stands out by less than 0.5 dB is left out. Pro-Q 4 has 24 bands, so if there are more resonances, it gets the 24 clearest. The test files had 3 to 18. ReaEQ gets only the main dips: up to 4, of at least 3 dB.
+**Export** turns the frozen reduction into bands of a normal equalizer. Pro-Q 4 gets one band for every resonance, also the small ones, so you can listen to each of them and switch off or change what you do not like. The white line and its dots show them. Only what stands out by less than 0.5 dB is left out. Pro-Q 4 has 24 bands, so if there are more resonances, it gets the 24 clearest. ReaEQ gets only the main dips: up to 4, of at least 1 dB. Without such a dip, its menu item is grey. The auto gain is not exported.
 
 - **To FabFilter Pro-Q 4** and **To ReaEQ** (only in Reaper) add the equalizer right behind the De-Staticer and bypass the De-Staticer. Export again to update it: this sets its bands again and leaves the bands that you added alone. If you export to the other equalizer, the first one is switched off. One undo reverses it. This does not work in input effects or effect containers.
 - **Save as Pro-Q 4 preset** works in every DAW. Look in Pro-Q 4 under "De-Staticer". Then bypass the De-Staticer yourself, or the static is cut twice.
@@ -361,7 +363,7 @@ Close the DAW and copy the whole folder `De-Staticer.vst3` to `C:\Program Files\
 - [ ] After saving and opening the project all settings are back, also a frozen reduction, except Delta, Listen to fill and the ear.
 - [ ] It works on a mono and on a stereo track.
 
-**Measure it in the DAW.** Render these files from `test_audio\` at Strength 100% and Pause threshold -30 dB, each from its start, as 32-bit float WAV at 48 kHz with the same name, into an empty folder. Then run `.venv\Scripts\python measure.py that_folder`. It also says that 27 files are missing, which is fine. Expected, removed / error:
+**Measure it in the DAW.** Render these files from `test_audio\` at Strength 100%, Pause threshold -30 dB and with Auto gain off, each from its start, as 32-bit float WAV at 48 kHz with the same name, into an empty folder. Then run `.venv\Scripts\python measure.py that_folder`. It also says that 27 files are missing, which is fine. Expected, removed / error:
 
 | File | Normal | Gentle | Gentler |
 |---|---|---|---|
@@ -388,9 +390,9 @@ Close the DAW and copy the whole folder `De-Staticer.vst3` to `C:\Program Files\
 |---|---|
 | `Network.h/.cpp`, `Four.h` | The network, in plain C++. Calculates four numbers at once. |
 | `Cleaner.h/.cpp`, `Cleaner96.h/.cpp` | Clean one channel at 48 and at 96 kHz (with a 48 kHz copy). |
-| `Reduction.h`, `Transients.h` | What is taken away, and the start of notes for Attack. |
-| `Emphasis.h` | The equalizer before the network, its exact opposite after it, and the ear. |
-| `Fill.h/.cpp` | The fill: the same as `fill.py`, live. |
+| `Reduction.h`, `Transients.h` | What is taken away, how strong, Freeze and the auto gain, and the start of notes for Attack. |
+| `Emphasis.h` | The five bands, the equalizer and the ear. |
+| `Fill.h/.cpp` | The fill and the saturator. |
 | `Plugin.cpp`, `Pictures.h` | The JUCE part: settings, window, heatmap, level meter, emphasis and fill. |
 | `Dips.h`, `ProQ.h`, `Reaper.h` | Find the dips for Export, write the Pro-Q 4 preset, add an equalizer in Reaper. |
 | `network.bin`, `gentle.bin`, `gentler.bin` | The three networks, built into the plugin. `export_weights.py` writes them after a new training. |
@@ -399,7 +401,7 @@ Close the DAW and copy the whole folder `De-Staticer.vst3` to `C:\Program Files\
 For Reaper, `reaper/run_job.py` runs `clean.py` in the background, and `plugin_settings.py` reads the frozen reduction from the data of the plugin.
 
 - **Do not change** the plugin codes (`Dstc`, `Dst1`). The names of the settings and the order in `getStateInformation` may change until version 1.0, without any code for older projects. Then also change `stateMark`, so the plugin ignores older states, and `plugin_settings.py`, the Reaper script and `test_settings.py`. From 1.0 on, saved projects need them. Do not raise the version number for repairs and small changes.
-- `limits()`, `typical_reduction()`, `attack_gate()` and `emphasize()` in `clean.py` do the same as `setRange()`, `Reduction::learnt()`, `Transients.h` and `Emphasis.h`, and `fill.py` does the same as `Fill.cpp`. Change them together.
+- `amounts()`, `typical_reduction()` and `attack_gate()` in `clean.py` do the same as `Amounts` and `Reduction::look()` in `Reduction.h` and `Transients.h`, and `fill.py` does the same as `Fill.cpp`. The checks of step 4 compare the network and the fill with them.
 - Ask the user before you commit or push. Do not commit `plugin/build/`.
 - JUCE has its own licence (AGPL or commercial), which matters if you share the plugin. The plugin is not signed, so Windows may warn about it.
 

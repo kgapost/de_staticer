@@ -15,7 +15,7 @@ constexpr int networkTime = Cleaner::hop * 7 / 8;  // the rest is for the way ba
 // How much quieter a frequency got. The small number leaves out what is too quiet to be heard.
 float decibels (std::complex<float> before, std::complex<float> after)
 {
-    return std::max (0.0f, 10.0f * std::log10 ((std::norm (before) + 1e-4f) / (std::norm (after) + 1e-4f)));
+    return 10.0f * std::log10 ((std::norm (before) + 1e-4f) / (std::norm (after) + 1e-4f));
 }
 }
 
@@ -29,7 +29,6 @@ Cleaner::Cleaner (const float* weights)
         twiddle[(size_t) i] = { (float) std::cos (2.0 * pi * i / window), (float) -std::sin (2.0 * pi * i / window) };
     for (int s = 0; s < Network::numSteps; ++s)
         costTotal += Network::costOf (s);
-    std::fill (part, part + Network::bins, 1.0f);
     reset();
 }
 
@@ -52,16 +51,6 @@ void Cleaner::setPause (float db)
     if (db != pauseDb)
         quietPart = std::pow (10.0, db / 10.0);
     pauseDb = db;
-}
-
-void Cleaner::setRange (float low, float high)
-{
-    if (low == lowest && high == highest)
-        return;
-    lowest = low;
-    highest = high;
-    for (int b = 0; b < Network::bins; ++b)
-        part[b] = partInRange ((float) (b * rate) / window, low, high);
 }
 
 void Cleaner::process (float* samples, int count)
@@ -177,7 +166,7 @@ void Cleaner::startBlock()
     std::copy (input.begin() + hop, input.end(), input.begin());
 }
 
-// Takes what the network wants, and applies Strength, the range and Freeze to it.
+// Takes what the network wants, and applies the amounts and Freeze to it.
 void Cleaner::correct()
 {
     const bool report = reduction != nullptr && reports;
@@ -185,38 +174,39 @@ void Cleaner::correct()
     {
         for (int b = 0; b < Network::bins; ++b)
         {
-            reduction->learn (b, decibels (volume * spectrum[(size_t) b], { re[b], im[b] }));
+            const auto before = volume * spectrum[(size_t) b];
+            reduction->learn (b, decibels (before, { re[b], im[b] }), std::norm (before) + 1e-4f);
         }
-        reduction->learnt();
+        reduction->learnt (amounts, volume);
     }
-    if (report && frozen && ! reduction->holding && reduction->heard >= Reduction::neededBlocks)
-        reduction->hold();
-    const bool held = frozen && reduction != nullptr && reduction->holding;
+    const bool held = reduction != nullptr && reduction->holding;
     auto* row = report ? reduction->row[reduction->written % Reduction::rows] : nullptr;
 
     for (int b = 0; b < Network::bins; ++b)
     {
         const std::complex<float> before = volume * spectrum[(size_t) b], after (re[b], im[b]);
-        const float amount = strength * part[b];
+        const float amount = amounts != nullptr ? amounts[b] : 1.0f;
         auto result = after;
         float gain = 1.0f;
         if (held)
         {
             gain = std::pow (reduction->held[b].load (std::memory_order_relaxed), amount);
             result = before * gain;
+            if (reports)
+                reduction->applied[b] = gain;
         }
         else if (amount <= 0.0f)
             result = before;
-        else if (amount < 1.0f)
+        else if (amount != 1.0f)  // above 1 only what makes it quieter gets stronger
         {
-            const float ratio = (std::abs (after) + 1e-9f) / (std::abs (before) + 1e-9f);
-            result = before * std::polar (std::pow (ratio, amount), amount * std::arg (after * std::conj (before)));
+            const float ratio = (std::abs (after) + 1e-9f) / (std::abs (before) + 1e-9f), less = std::min (1.0f, amount);
+            result = before * std::polar (std::pow (ratio, ratio > 1.0f ? less : amount), less * std::arg (after * std::conj (before)));
         }
         re[b] = result.real();
         im[b] = result.imag();
         if (row != nullptr)
         {
-            row[b].store (held ? -20.0f * std::log10 (gain) : decibels (before, result), std::memory_order_relaxed);
+            row[b].store (held ? -20.0f * std::log10 (std::max (1e-6f, gain)) : std::max (0.0f, decibels (before, result)), std::memory_order_relaxed);
         }
     }
     if (report)

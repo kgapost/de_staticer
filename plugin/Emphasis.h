@@ -1,13 +1,13 @@
-// An equalizer in front of the network, so it listens harder (or less) to some areas, and the exact
-// opposite after it. Without a network in between, nothing changes, also while the settings move: the
-// second one uses the filters that the first one had for the same sample. Plain C++, no JUCE.
-// emphasize() in clean.py has the same filters. Change them together.
+// The emphasis says how strong the reduction is at every frequency: +6 dB makes it twice as strong in dB,
+// -6 dB half as strong. The network does not hear it, because it does not care how loud a frequency is.
+// The same curve can be heard as an ordinary equalizer. Plain C++, no JUCE.
+// band_filter() in clean.py has the same filters. Change them together.
 #pragma once
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <vector>
+#include <tuple>
 
 struct Band
 {
@@ -27,6 +27,7 @@ inline Bands normalBands()
     return { { { Band::lowShelf, 0.0f, 89.0f, 0.7f }, { Band::bell, 0.0f, 262.0f, 1.0f }, { Band::bell, 0.0f, 775.0f, 1.0f },
                { Band::bell, 0.0f, 2290.0f, 1.0f }, { Band::highShelf, 0.0f, 6770.0f, 0.7f } } };
 }
+constexpr float lowestGain = -16.0f, highestGain = 10.0f;  // dB
 inline bool isOn (const Bands& bands)
 {
     return std::any_of (bands.begin(), bands.end(), [] (const Band& b) { return b.isOn(); });
@@ -59,20 +60,17 @@ struct BandFilter
         a2 = a + 1.0 + way * (a - 1.0) * c - slope;
     }
 
-    // For the picture: the gain in dB at a frequency.
-    float at (float f, double rate = 48000.0) const
+    // How much louder the power gets at a frequency. c is cos (2 pi f / rate).
+    double powerAt (double c) const
     {
-        if (flat)
-            return 0.0f;
-        const double w = 2.0 * pi * f / rate;
-        const auto size = [w] (double first, double second, double third)
+        const auto size = [c] (double first, double second, double third)
         {
-            const double re = first + second * std::cos (w) + third * std::cos (2.0 * w);
-            const double im = second * std::sin (w) + third * std::sin (2.0 * w);
-            return std::max (1e-12, re * re + im * im);
+            return std::max (1e-12, first * first + second * second + third * third
+                                        + 2.0 * second * (first + third) * c + 2.0 * first * third * (2.0 * c * c - 1.0));
         };
-        return (float) (10.0 * std::log10 (size (b0, b1, b2) / size (a0, a1, a2)));
+        return flat ? 1.0 : size (b0, b1, b2) / size (a0, a1, a2);
     }
+    float at (float f, double rate = 48000.0) const { return (float) (10.0 * std::log10 (powerAt (std::cos (2.0 * pi * f / rate)))); }
 
     static constexpr double pi = 3.14159265358979323846;
     double b0 = 1.0, b1 = 0.0, b2 = 0.0, a0 = 1.0, a1 = 0.0, a2 = 0.0;
@@ -101,97 +99,46 @@ struct Past
     double x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0;  // x: before the filter, y: after it
 };
 
-class Emphasis
+// The emphasis as an equalizer.
+class Equalizer
 {
 public:
-    static constexpr int step = 32;  // samples with the same filters
+    explicit Equalizer (double sampleRate) : rate (sampleRate), speed (1.0f - (float) std::exp (-step / (0.02 * sampleRate))) {}
+    void reset() { *this = Equalizer (rate); }
 
-    // delay: of everything between louder() and quieter(). They must get pieces of the same size.
-    Emphasis (double sampleRate, int delayInSamples, int largestPiece)
-        : rate (sampleRate), delay (delayInSamples), filters ((size_t) ((delayInSamples + largestPiece) / step + 2)),
-          speed (1.0f - (float) std::exp (-step / (0.02 * sampleRate))) {}
-
-    void reset()
+    void process (float* samples, int count, const Bands& wanted)
     {
-        std::fill (filters.begin(), filters.end(), Filters());
-        before = after = {};
-        written = 0;
-        started = false;
-    }
-
-    // Returns the highest peak afterwards.
-    float louder (float* samples, int count, const Bands& wanted)
-    {
-        float peak = 0.0f;
-        for (int i = 0; i < count; ++i, ++written)
+        for (int i = 0; i < count; ++i, ++time)
         {
-            if (written % step == 0)
-                filters[slot (written)] = follow (wanted);
-            const auto& all = filters[slot (written)];
+            if (time % step == 0)
+                for (size_t b = 0; b < wanted.size(); ++b)
+                    if (time == 0 || ! (now[b] == wanted[b]))
+                    {
+                        now[b] = time == 0 ? wanted[b] : closer (now[b], wanted[b], speed);
+                        filters[b] = BandFilter (now[b], rate);
+                    }
             double v = samples[i];
-            for (size_t b = 0; b < all.size(); ++b)
+            for (size_t b = 0; b < filters.size(); ++b)
             {
-                const auto& f = all[b];
-                auto& p = before[b];
+                const auto& f = filters[b];
+                auto& p = past[b];
                 const double x = v;
                 if (! f.flat)
                     v = (f.b0 * x + f.b1 * p.x1 + f.b2 * p.x2 - f.a1 * p.y1 - f.a2 * p.y2) / f.a0;
                 p.add (x, v);
             }
             samples[i] = (float) v;
-            peak = std::max (peak, std::abs (samples[i]));
-        }
-        return peak;
-    }
-
-    // Call it after louder(), with the piece that came out of the network.
-    void quieter (float* samples, int count)
-    {
-        const Filters none;
-        for (int i = 0; i < count; ++i)
-        {
-            const long long time = written - count + i - delay;  // when louder() had this sample
-            const auto& all = time < 0 ? none : filters[slot (time)];
-            double v = samples[i];
-            for (size_t b = all.size(); b-- > 0;)  // the last band was added last, so it goes first
-            {
-                const auto& f = all[b];
-                auto& p = after[b];
-                const double y = v;
-                if (! f.flat)
-                    v = (f.a0 * y + f.a1 * p.y1 + f.a2 * p.y2 - f.b1 * p.x1 - f.b2 * p.x2) / f.b0;
-                p.add (v, y);
-            }
-            samples[i] = (float) v;
         }
     }
 
 private:
-    using Filters = std::array<BandFilter, std::tuple_size<Bands>::value>;
-
-    size_t slot (long long time) const { return (size_t) (time / step) % filters.size(); }
-
-    const Filters& follow (const Bands& wanted)
-    {
-        for (size_t b = 0; b < wanted.size(); ++b)
-            if (! started || ! (now[b] == wanted[b]))
-            {
-                now[b] = started ? closer (now[b], wanted[b], speed) : wanted[b];
-                current[b] = BandFilter (now[b], rate);
-            }
-        started = true;
-        return current;
-    }
-
+    static constexpr int step = 32;  // samples with the same filters
     double rate;
-    int delay;
-    std::vector<Filters> filters;  // of the last samples, one set for every step
     float speed;
-    std::array<Past, std::tuple_size<Bands>::value> before, after;
+    std::array<Past, std::tuple_size<Bands>::value> past;
+    std::array<BandFilter, std::tuple_size<Bands>::value> filters;
     Bands now = normalBands();
-    Filters current;
-    long long written = 0;
-    bool started = false;
+    long long time = 0;
 };
 
 // Lets one hear only the area of one band: what is around a bell, or below or above a shelf.

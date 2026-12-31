@@ -48,16 +48,17 @@ int main (int argc, char** argv)
     const auto weights = load (argv[1]);
     if (weights.size() != Network::numWeights) { std::puts ("wrong weights file"); return 1; }
     const float strength = argc > 7 ? (float) std::atof (argv[7]) : 1.0f;
+    const std::vector<float> amounts ((size_t) Network::bins, strength);
     const float pause = argc > 8 ? (float) std::atof (argv[8]) : -30.0f;
     if (argc > 6 && std::atoi (argv[6]) == 96000)
     {
         Cleaner96 cleaner (weights.data());
-        cleaner.setStrength (strength);
+        cleaner.setAmounts (amounts.data());
         cleaner.setPause (pause);
         return run (cleaner, load (argv[2]), argv, 96000.0);
     }
     Cleaner cleaner (weights.data());
-    cleaner.setStrength (strength);
+    cleaner.setAmounts (amounts.data());
     cleaner.setPause (pause);
     if (argc > 5) cleaner.setFixedVolume ((float) std::atof (argv[5]));
     return run (cleaner, load (argv[2]), argv, 48000.0);

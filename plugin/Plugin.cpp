@@ -64,7 +64,7 @@ public:
             width.setSkewForCentre (isBell ? 2.5f : 0.7f);
             auto& band = emphasis[b];
             addParameter (band.gain = new juce::AudioParameterFloat ({ id + "gain", 1 }, "Emphasis " + name + " gain",
-                juce::NormalisableRange<float> (-16.0f, 16.0f, 0.1f), normal.gain, juce::AudioParameterFloatAttributes().withLabel ("dB")));
+                juce::NormalisableRange<float> (lowestGain, highestGain, 0.1f), normal.gain, juce::AudioParameterFloatAttributes().withLabel ("dB")));
             addParameter (band.frequency = new juce::AudioParameterFloat ({ id + "frequency", 1 }, "Emphasis " + name + " frequency",
                 hertz, normal.frequency, juce::AudioParameterFloatAttributes().withLabel ("Hz")));
             addParameter (band.q = new juce::AudioParameterFloat ({ id + "q", 1 }, "Emphasis " + name + " Q", width, normal.q));
@@ -90,6 +90,8 @@ public:
         const juce::StringArray qualities { "Light", "High", "Highest" };  // 1, 2 and 4 times 48 kHz
         addParameter (fillPlayback = new juce::AudioParameterChoice ({ "fill_playback", 1 }, "Fill quality for playback", qualities, 1));
         addParameter (fillRendering = new juce::AudioParameterChoice ({ "fill_rendering", 1 }, "Fill quality for rendering", qualities, 2));
+        addParameter (function = new juce::AudioParameterChoice ({ "function", 1 }, "Function", { "Remove static", "Equalizer", "Saturator" }, 0));
+        addParameter (autoGain = new juce::AudioParameterBool ({ "auto_gain", 1 }, "Auto gain", true));
     }
 
     void prepareToPlay (double rate, int) override
@@ -103,9 +105,9 @@ public:
             {
                 auto& r = reductions[(size_t) c];
                 if (doubled)
-                    channels.push_back (std::make_unique<Channel<Cleaner96>> (weights, r, c));
+                    channels.push_back (std::make_unique<Channel<Cleaner96>> (weights, r, fillMemories[(size_t) c], c));
                 else
-                    channels.push_back (std::make_unique<Channel<Cleaner>> (weights, r, c));
+                    channels.push_back (std::make_unique<Channel<Cleaner>> (weights, r, fillMemories[(size_t) c], c));
             }
         if (works)
             transients.prepare (rate, doubled ? Cleaner96::delay : Cleaner::delay);
@@ -146,7 +148,7 @@ public:
     juce::AudioProcessorParameter* getBypassParameter() const override { return bypass; }
     // "Delta" and "Listen to fill" are not saved, so a project never opens or renders with them by
     // accident. A state with another mark is ignored: change it together with the order in here.
-    static constexpr int stateMark = 0x32745344;  // "DSt2". plugin_settings.py looks for it.
+    static constexpr int stateMark = 0x33745344;  // "DSt3". plugin_settings.py looks for it.
     std::vector<juce::AudioParameterFloat*> numbers() const
     {
         std::vector<juce::AudioParameterFloat*> all { strength, pause, low, high, attack, fillDrive, fillAmount, fillTone,
@@ -157,6 +159,7 @@ public:
     }
     void getStateInformation (juce::MemoryBlock& state) override
     {
+        const juce::ScopedLock noAudio (getCallbackLock());
         juce::MemoryOutputStream out (state, false);
         out.writeInt (stateMark);
         out.writeBool (freeze->get());
@@ -167,12 +170,25 @@ public:
                 for (auto& gain : r.held)
                     out.writeFloat (gain);
             }
+        if (freeze->get())  // and what belongs to it
+            for (size_t c = 0; c < reductions.size(); ++c)
+            {
+                const auto& m = fillMemories[c];
+                out.writeBool (m.held);
+                out.writeFloat (m.loudness);
+                for (auto* values : { m.usual, m.steady })
+                    for (int b = 0; b < Reduction::bins; ++b)
+                        out.writeFloat (values[b]);
+                for (auto& power : reductions[c].heldPower)
+                    out.writeFloat (power);
+            }
         for (auto* p : numbers())
             out.writeFloat (p->get());
-        for (auto* p : { mode, fillPlayback, fillRendering })
+        for (auto* p : { mode, fillPlayback, fillRendering, function })
             out.writeByte ((char) p->getIndex());
-        for (bool on : { bypass->get(), fillOpen.load() })
+        for (bool on : { bypass->get(), autoGain->get(), fillOpen.load() })
             out.writeBool (on);
+        out.writeFloat (makeup);
         for (int n : { windowWidth.load(), windowHeight.load(), proQBands.load() })
             out.writeInt (n);
     }
@@ -181,34 +197,57 @@ public:
         juce::MemoryInputStream in (data, (size_t) juce::jmax (0, size), false);
         if (in.readInt() != stateMark)
             return;
-        *freeze = in.readBool();
-        if (freeze->get())
-            readFrozen (in);
+        const bool frozen = in.readBool();
+        const auto rest = (juce::int64) (4 * numbers().size() + 4 + 3 + 4 + 3 * 4);
+        if (in.getNumBytesRemaining() != rest + (frozen ? 2 * (1 + 4 * Reduction::bins) + 2 * (1 + 4 + 3 * 4 * Reduction::bins) : 0))
+            return;  // damaged
+        *freeze = frozen;  // first, or the audio thread would let go of it again
+        readFrozen (in, frozen);
+        const auto number = [&in] (float normal) { const float v = in.readFloat(); return std::isfinite (v) ? v : normal; };
         for (auto* p : numbers())
-            *p = in.readFloat();
-        for (auto* p : { mode, fillPlayback, fillRendering })
+            *p = number (p->get());
+        for (auto* p : { mode, fillPlayback, fillRendering, function })
             *p = juce::jlimit (0, 2, (int) in.readByte());
         *bypass = in.readBool();
+        *autoGain = in.readBool();
         fillOpen = in.readBool();
+        makeup = juce::jlimit (0.25f, 4.0f, number (1.0f));
         windowWidth = in.readInt();
         windowHeight = in.readInt();
         proQBands = in.readInt();
     }
     bool isFilling() const { return fillDrive->get() > 0.0f; }
-    void readFrozen (juce::MemoryInputStream& in)
+    void readFrozen (juce::MemoryInputStream& in, bool frozen)
     {
         const juce::ScopedLock noAudio (getCallbackLock());
-        const bool complete = in.getNumBytesRemaining() >= 2 * (1 + 4 * Reduction::bins);
+        const auto number = [&in] (float least, float most, float normal)
+        {
+            const float v = in.readFloat();
+            return std::isfinite (v) ? juce::jlimit (least, most, v) : normal;
+        };
         for (auto& r : reductions)
         {
-            const bool held = complete && in.readBool();
-            if (complete)
-                for (auto& gain : r.held)
-                {
-                    const float g = in.readFloat();
-                    gain = std::isfinite (g) ? juce::jlimit (0.001f, 1.0f, g) : 1.0f;
-                }
+            r.holding = false;
+            if (! frozen)
+                continue;
+            const bool held = in.readBool();
+            for (auto& gain : r.held)
+                gain = number (0.001f, 1.0f, 1.0f);
             r.holding = held;
+        }
+        for (size_t c = 0; c < reductions.size(); ++c)
+        {
+            auto& m = fillMemories[c];
+            m.held = frozen && in.readBool();
+            if (! frozen)
+                continue;
+            m.loudness = number (1e-10f, 1e6f, 0.01f);
+            for (int b = 0; b < Reduction::bins; ++b)
+                m.usual[b] = number (0.0f, 1e12f, 0.0f);
+            for (int b = 0; b < Reduction::bins; ++b)
+                m.steady[b] = number (-12.0f, 0.0f, 0.0f);
+            for (auto& power : reductions[c].heldPower)
+                power = number (0.0f, 1e12f, 0.0f);
         }
     }
 
@@ -223,10 +262,20 @@ public:
         return trackName;
     }
 
-    // The frozen reduction as you hear it: with Strength and the limits.
+    Bands bands() const
+    {
+        auto all = normalBands();
+        for (size_t b = 0; b < all.size(); ++b)
+            all[b] = { all[b].kind, emphasis[b].gain->get(), emphasis[b].frequency->get(), emphasis[b].q->get() };
+        return all;
+    }
+
+    // The frozen reduction as you hear it: with Strength, the limits and the emphasis.
     Curve frozenCurve() const
     {
         Curve curve {};
+        Amounts now;
+        now.set (strength->get() / 100.0f, low->get(), high->get(), bands());
         const int count = numChannels;
         int held = 0;
         for (int c = 0; c < count; ++c)
@@ -234,11 +283,7 @@ public:
             {
                 ++held;
                 for (int b = 0; b < Reduction::bins; ++b)
-                {
-                    const float amount = strength->get() / 100.0f * partInRange ((float) b * 48000.0f / 2048.0f, low->get(), high->get());
-                    const float gain = std::pow (reductions[(size_t) c].held[b].load(), amount);
-                    curve[(size_t) b] -= 20.0f * std::log10 (juce::jmax (0.001f, gain));
-                }
+                    curve[(size_t) b] += juce::jmin (60.0f, now.applied[b] * reductions[(size_t) c].shown (b));
             }
         for (auto& db : curve)
             db /= (float) juce::jmax (1, held);
@@ -283,16 +328,21 @@ public:
     juce::AudioParameterFloat* fillMovement = nullptr;
     juce::AudioParameterChoice* fillPlayback = nullptr;
     juce::AudioParameterChoice* fillRendering = nullptr;
+    enum Function { removeStatic, equalizer, saturator };
+    juce::AudioParameterChoice* function = nullptr;
+    juce::AudioParameterBool* autoGain = nullptr;
+    std::atomic<float> makeup { 1.0f };  // the auto gain
     std::atomic<bool> fillOpen { false };  // its part of the window
     std::atomic<int> proQBands { 0 };  // the bands in Pro-Q that are ours, one bit each, see Reaper::add()
     std::atomic<float> fillPeak { 0.0f };  // the highest since the window looked
     std::atomic<bool> works { true };
-    std::atomic<int> windowWidth { 680 }, windowHeight { 690 };
+    std::atomic<int> windowWidth { 680 }, windowHeight { 724 };
 
     // For the window. The frozen reduction lives here too, so it survives a stop of the DAW.
     std::array<Reduction, 2> reductions;
+    std::array<FillMemory, 2> fillMemories;
     std::atomic<int> numChannels { 2 };
-    std::atomic<float> emphasisPeak { 0.0f };  // the highest since the window looked, 1 is 0 dB
+    std::atomic<float> emphasisPeak { 0.0f };  // of the sound with the emphasis as an equalizer: the highest since the window looked, 1 is 0 dB
     std::atomic<bool> letThrough { false };  // the start of a note passed without reduction
 
 private:
@@ -300,13 +350,15 @@ private:
 
     struct Settings
     {
-        float wet, strength, pause, low, high;
-        bool listening, freeze;
-        int network;
+        float wet, pause;
+        bool listening;
+        int network, function;
         Bands emphasis;
+        const float* amounts;
         FillSettings fill;
         bool listenFill;
         int preview;
+        float gainFrom, gainTo;
     };
     struct Peaks { float emphasis, fill; };
 
@@ -315,17 +367,24 @@ private:
         const juce::ScopedNoDenormals noDenormals;
         if (channels.empty())
             return;
-        auto bands = normalBands();
-        for (size_t b = 0; b < bands.size(); ++b)
-            bands[b] = { bands[b].kind, emphasis[b].gain->get(), emphasis[b].frequency->get(), emphasis[b].q->get() };
-        Settings settings { bypassed ? 0.0f : 1.0f, strength->get() / 100.0f, pause->get(),
-                                  low->get(), high->get(), listen->get() && ! bypassed, freeze->get(), mode->getIndex(),
-                                  bands,
-                                  { isFilling() && ! bypassed, fillAmount->get() / 100.0f, fillDrive->get() / 100.0f, fillTone->get() / 100.0f,
-                                    fillMemory->get() / 100.0f, fillSmooth->get() / 100.0f, fillWidth->get() / 100.0f,
-                                    1 << (isNonRealtime() ? fillRendering : fillPlayback)->getIndex(), strength->get() / 100.0f, false, fillLows->get(), fillMovement->get() / 100.0f },
-                                  listenFill->get() && isFilling() && ! bypassed,
-                                  bypassed || isNonRealtime() ? -1 : preview.load() };
+        const int job = bypassed ? removeStatic : function->getIndex();
+        amounts.set (strength->get() / 100.0f, low->get(), high->get(), bands());
+        Settings settings { bypassed ? 0.0f : 1.0f, pause->get(), listen->get() && ! bypassed, mode->getIndex(), job, bands(), amounts.applied, {},
+                            listenFill->get() && isFilling() && job == removeStatic && ! bypassed,
+                            bypassed || isNonRealtime() ? -1 : preview.load(), gainNow, gainNow };
+        auto& f = settings.fill;
+        f.whole = function->getIndex() == saturator;
+        f.on = ! bypassed && (f.whole || (job == removeStatic && isFilling() && strength->get() > 0.0f));
+        f.amount = fillAmount->get() / 100.0f;
+        f.drive = fillDrive->get() / 100.0f;
+        f.tone = fillTone->get() / 100.0f;
+        f.memory = fillMemory->get() / 100.0f;
+        f.smooth = fillSmooth->get() / 100.0f;
+        f.width = fillWidth->get() / 100.0f;
+        f.quality = 1 << (isNonRealtime() ? fillRendering : fillPlayback)->getIndex();
+        f.amounts = amounts.wanted;
+        f.lows = fillLows->get();
+        f.movement = fillMovement->get() / 100.0f;
         // The movement of the fill belongs to the place in the song, so every render is the same.
         juce::int64 time = 0;
         if (auto* host = getPlayHead())
@@ -336,6 +395,7 @@ private:
             }
         const int hold = juce::roundToInt (attack->get() * samplesPerMs);
         const int count = juce::jmin (audio.getNumChannels(), (int) channels.size());
+        Reduction::freeze (reductions, count, freeze->get(), amounts.applied);
         std::array<float, piece> gates;
         for (int start = 0; start < audio.getNumSamples(); start += piece)
         {
@@ -348,15 +408,34 @@ private:
                 gates[(size_t) i] = transients.next (inputs, count, i, hold);
             if (*std::min_element (gates.begin(), gates.begin() + n) < 0.5f)
                 letThrough = true;
+            settings.gainFrom = gainNow;
+            settings.gainTo = gainNow = nextGain (n, count, job, ! bypassed && autoGain->get() && job != saturator);
             for (int c = 0; c < count; ++c)
             {
                 const auto peak = channels[(size_t) c]->process (audio.getWritePointer (c, start), n, gates.data(), settings);
-                if (isOn (settings.emphasis) && peak.emphasis > emphasisPeak)
+                if (peak.emphasis > emphasisPeak)
                     emphasisPeak = peak.emphasis;
                 if (peak.fill > fillPeak)
                     fillPeak = peak.fill;
             }
         }
+    }
+
+    // The auto gain moves slowly, so it does not follow the notes. With Freeze and as an equalizer it
+    // stands still, and only follows the settings.
+    float nextGain (int samples, int count, int job, bool on)
+    {
+        const float ms = (float) samples / samplesPerMs;
+        if ((sinceMakeup += samples) >= 1024)
+        {
+            sinceMakeup = 0;
+            const bool still = reductions[0].holding || job == equalizer;
+            const float wanted = still || reductions[0].heard >= Reduction::neededBlocks ? makeupGain (reductions, count, amounts, job == equalizer) : 0.0f;
+            if (wanted > 0.0f)
+                makeup = makeup * std::pow (wanted / makeup, 1.0f - std::exp (-1024.0f / samplesPerMs / (still ? 60.0f : 1000.0f)));
+        }
+        const float target = on ? makeup.load() : 1.0f, next = target + (gainNow - target) * std::exp (-ms / 20.0f);
+        return std::abs (next - target) < 1e-5f ? target : next;
     }
 
     static constexpr int piece = 256;  // samples that are processed in one go
@@ -365,7 +444,7 @@ private:
     {
         virtual ~AnyChannel() = default;
         virtual void reset() = 0;
-        // Returns the peaks of the sound that the network gets, and of the fill.
+        // Returns the peaks of the equalizer and of the fill.
         virtual Peaks process (float* samples, int count, const float* gates, const Settings&) = 0;
     };
 
@@ -375,13 +454,12 @@ private:
     template <typename Engine>
     struct Channel final : AnyChannel
     {
-        Channel (const Weights& w, Reduction& r, int number)
-            : engines { Engine (w[0].data()), Engine (w[1].data()), Engine (w[2].data()) }, reduction (r), filler (Engine::rate / 48000, number) {}
+        Channel (const Weights& w, Reduction& r, FillMemory& m, int number)
+            : engines { Engine (w[0].data()), Engine (w[1].data()), Engine (w[2].data()) }, reduction (r), memory (m), filler (Engine::rate / 48000, number) {}
         void reset() override
         {
             for (auto& e : engines)
                 e.reset();
-            emphasis.reset();
             area.reset();
             filler.reset();
             filled = 0.0f;
@@ -389,6 +467,7 @@ private:
             place = 0;
             started = changing = false;
             fade = 0.0f;
+            settling = 0;
         }
         Peaks process (float* samples, int n, const float* gates, const Settings& s) override
         {
@@ -405,52 +484,87 @@ private:
             for (int e = 0; e < 3; ++e)
             {
                 engines[e].setReduction (&reduction, e == active);
-                engines[e].setStrength (s.strength);
                 engines[e].setPause (s.pause);
-                engines[e].setRange (s.low, s.high);
-                engines[e].setFreeze (s.freeze);
+                engines[e].setAmounts (s.amounts);
             }
             std::copy (samples, samples + n, clean.begin());
-            const float peak = emphasis.louder (clean.data(), n, s.emphasis);
             if (changing)
                 std::copy (clean.begin(), clean.begin() + n, other.begin());
             engines[active].process (clean.data(), n);
             if (changing)
                 fadeOver (n, s.network);
-            emphasis.quieter (clean.data(), n);
             for (int i = 0; i < n; ++i)
             {
                 const float old = std::exchange (dry[(size_t) place], samples[i]);
                 place = (place + 1) % Engine::delay;
                 move (wet, s.wet);
                 before[(size_t) i] = old;
-                clean[(size_t) i] = old + wet * gates[i] * (clean[(size_t) i] - old);
+                shares[(size_t) i] = wet * gates[i];
+                clean[(size_t) i] = old + shares[(size_t) i] * (clean[(size_t) i] - old);
             }
 
-            // Before it is switched off or gets another quality, the fill fades out.
+            // Before it is switched off, gets another quality or does something else, the fill fades out.
+            // Afterwards it is silent for a moment. It also works while it is not heard, so it already
+            // knows the music when one switches it on or presses Freeze.
             auto f = s.fill;
-            const bool wanted = f.on && f.quality == quality;
-            if (! wanted && filled <= 0.0f)
+            const bool same = f.quality == quality && f.whole == whole;
+            if (! same && filled <= 0.0f)
+            {
                 quality = f.quality;
-            f.on = f.on || filled > 0.0f;
+                whole = f.whole;
+                settling = (Fill::delay + Fill::window) * (Engine::rate / 48000);
+            }
+            else
+                settling = juce::jmax (0, settling - n);
+            const bool wanted = f.on && same && settling == 0;
             f.quality = quality;
-            f.fixed = s.freeze && reduction.holding;
-            filler.process (before.data(), clean.data(), holes.data(), n, f);
-            float loudest = 0.0f;
+            f.whole = whole;
+            f.keep = &memory;
+            f.curve = reduction.holding ? reduction.applied : nullptr;
+            f.on = whole || s.fill.on || filled > 0.0f || ! (f.curve != nullptr && memory.held);
+            if (f.drive > 0.0f)
+                lastDrive = f.drive;
+            f.drive = lastDrive;
+            const float most = whole ? f.amount * juce::jmin (1.0f, 10.0f * s.fill.drive) : 1.0f;
+            filler.process (before.data(), clean.data(), shares.data(), holes.data(), n, f);
+
+            const bool equalizes = s.function == equalizer;
+            if (equalizes && equalized <= 0.0f)
+                equalize.reset();
+            if (equalizes || equalized > 0.0f)
+            {
+                std::copy (before.begin(), before.begin() + n, other.begin());
+                equalize.process (other.data(), n, s.emphasis);
+            }
+            Peaks peaks { 0.0f, 0.0f };
             for (int i = 0; i < n; ++i)
             {
                 move (filled, wanted ? 1.0f : 0.0f);
+                move (share, most);
+                move (equalized, equalizes ? 1.0f : 0.0f);
                 move (removed, s.listening ? 1.0f : 0.0f);
                 move (alone, s.listenFill ? 1.0f : 0.0f);
-                const float result = clean[(size_t) i], add = filled * holes[(size_t) i];
-                loudest = juce::jmax (loudest, std::abs (add));
-                samples[i] = result + add;
+                const float gain = s.gainFrom + (s.gainTo - s.gainFrom) * (float) (i + 1) / (float) n;
+                float result = clean[(size_t) i], add = filled * holes[(size_t) i];
+                if (whole)
+                {
+                    const float mixed = before[(size_t) i] + share * (holes[(size_t) i] - before[(size_t) i]);  // without drive: the input
+                    result += filled * (mixed - result);
+                    add = 0.0f;
+                }
+                if (equalized > 0.0f)
+                {
+                    result += equalized * (other[(size_t) i] - result);
+                    peaks.emphasis = juce::jmax (peaks.emphasis, std::abs (gain * other[(size_t) i]));
+                }
+                peaks.fill = juce::jmax (peaks.fill, std::abs (gain * add));
+                samples[i] = gain * (result + add);
                 samples[i] += removed * (before[(size_t) i] - result - samples[i]);  // at 1: only what is removed
-                samples[i] += alone * (add - samples[i]);
+                samples[i] += alone * (gain * add - samples[i]);
                 before[(size_t) i] -= removed * result;  // for the preview: what comes in, or in Delta what is removed
             }
             area.process (before.data(), samples, n, s.preview, s.emphasis);
-            return { peak, loudest };
+            return peaks;
         }
         void fadeOver (int n, int wanted)
         {
@@ -476,15 +590,17 @@ private:
         }
         Engine engines[3];
         Reduction& reduction;
-        Emphasis emphasis { (double) Engine::rate, Engine::delay, piece };
+        FillMemory& memory;
+        Equalizer equalize { (double) Engine::rate };
         Preview area { (double) Engine::rate };
         std::array<float, Engine::delay> dry {};
         Fill filler;
-        std::array<float, piece> clean {}, other {}, before {}, holes {};
+        std::array<float, piece> clean {}, other {}, before {}, holes {}, shares {};
         int place = 0, active = 0, next = 0, heard = 0;
         bool started = false, changing = false;
-        float wet = 1.0f, removed = 0.0f, fade = 0.0f, filled = 0.0f, alone = 0.0f;
-        int quality = 2;
+        float wet = 1.0f, removed = 0.0f, fade = 0.0f, filled = 0.0f, alone = 0.0f, equalized = 0.0f, share = 1.0f, lastDrive = 0.5f;
+        int quality = 2, settling = 0;
+        bool whole = false;
     };
 
     juce::CriticalSection trackLock;
@@ -492,7 +608,9 @@ private:
     Weights weights {};
     std::vector<std::unique_ptr<AnyChannel>> channels;
     Transients transients;
-    float samplesPerMs = 48.0f;
+    Amounts amounts;
+    float samplesPerMs = 48.0f, gainNow = 1.0f;
+    int sinceMakeup = 0;
 };
 
 class Editor final : public juce::AudioProcessorEditor, private juce::Timer
@@ -507,13 +625,27 @@ public:
           fillAmountLink (*p.fillAmount, fillAmount), fillDriveLink (*p.fillDrive, fillDrive), fillToneLink (*p.fillTone, fillTone),
           fillMemoryLink (*p.fillMemory, fillMemory), fillSmoothLink (*p.fillSmooth, fillSmooth), fillWidthLink (*p.fillWidth, fillWidth), fillLowsLink (*p.fillLows, fillLows),
           fillMovementLink (*p.fillMovement, fillMovement),
+          autoGainLink (*p.autoGain, autoGainButton),
+          functionLink (*p.function, [this] (float v) { showFunction (juce::roundToInt (v)); }),
           modeLink (*p.mode, modeBox), playbackLink (*p.fillPlayback, playbackBox), renderingLink (*p.fillRendering, renderingBox)
     {
         for (juce::Component* c : std::initializer_list<juce::Component*> { &button, &listenButton, &freezeButton, &modeBox,
                                                                             &modeTitle, &picture, &meter, &message, &exportButton,
-                                                                            &fillArrow, &fillLevel })
+                                                                            &fillArrow, &fillLevel, &equalizerButton, &saturatorButton, &autoGainButton })
             addAndMakeVisible (c);
         listenButton.setTooltip ("You hear only what is removed.");
+        equalizerButton.setTooltip ("Turns the plugin into an equalizer: you hear the emphasis curve on the sound that comes in, and nothing else is done. It is saved and rendered.");
+        saturatorButton.setTooltip ("Turns the plugin into a saturator: Fill drive and the Fill settings work on the whole sound that comes in, as loud as it was. Amount mixes it. It is saved and rendered.");
+        autoGainButton.setTooltip ("Makes the result about as loud as the input, so Bypass is a fair comparison. The fill does not count, so it may still get louder with more than 100 % drive.");
+        for (auto [functionButton, job] : { std::pair (&equalizerButton, (int) Plugin::equalizer), std::pair (&saturatorButton, (int) Plugin::saturator) })
+        {
+            functionButton->setColour (juce::TextButton::buttonOnColourId, colours::blue);
+            functionButton->onClick = [this, functionButton = functionButton, job = job]
+            {
+                functionLink.setValueAsCompleteGesture ((float) (functionButton->getToggleState() ? (int) Plugin::removeStatic : job));
+            };
+        }
+        functionLink.sendInitialUpdate();
         const auto addSlider = [this] (juce::Slider& slider, juce::Label& title, const char* unit, double normal, const char* help)
         {
             addAndMakeVisible (slider);
@@ -523,7 +655,7 @@ public:
             slider.setTooltip (help);
         };
         addSlider (attack, attackTitle, " ms", 0.0, "The start of every note passes without reduction for this long. 0 switches it off.");
-        addSlider (strength, strengthTitle, " %", 100.0, "Makes every correction weaker, in dB.");
+        addSlider (strength, strengthTitle, " %", 100.0, "Makes every correction weaker, in dB. For only one area, use the emphasis.");
         for (size_t b = 0; b < bandSliders.size(); ++b)
         {
             auto& s = bandSliders[b];
@@ -610,7 +742,14 @@ public:
         fillArrow.setBounds (fillHeader);
         fillLevel.setBounds (fillHeader.reduced (4, 2).removeFromRight (150));
         auto sliders = area.removeFromBottom (3 * 30);
-        area.removeFromBottom (4);
+        area.removeFromBottom (6);
+        auto functions = area.removeFromBottom (28);
+        equalizerButton.setBounds (functions.removeFromLeft (170));
+        functions.removeFromLeft (8);
+        saturatorButton.setBounds (functions.removeFromLeft (170));
+        functions.removeFromLeft (16);
+        autoGainButton.setBounds (functions);
+        area.removeFromBottom (6);
         if (plugin.fillOpen)
         {
             fillPart.removeFromTop (6);
@@ -654,7 +793,7 @@ public:
 
 private:
     static constexpr int headerHeight = 32, fillHeight = 6 + 3 * 30 + 3 + 26;  // closed, and what opening adds
-    int lowest() const { return 512 + headerHeight + (plugin.fillOpen ? fillHeight : 0); }
+    int lowest() const { return 548 + headerHeight + (plugin.fillOpen ? fillHeight : 0); }
     void showFill()
     {
         const bool open = plugin.fillOpen;
@@ -667,16 +806,27 @@ private:
             c->setVisible (open);
         setResizeLimits (640, lowest(), 2400, 1600);
     }
+    void showFunction (int job)
+    {
+        equalizerButton.setToggleState (job == Plugin::equalizer, juce::dontSendNotification);
+        saturatorButton.setToggleState (job == Plugin::saturator, juce::dontSendNotification);
+        emphasis.isEqualizer = job == Plugin::equalizer;
+    }
     void timerCallback() override
     {
+        const int job = plugin.function->getIndex();
         const bool frozen = plugin.freeze->get(), holding = plugin.reductions[0].holding;
         emphasis.update (plugin.emphasisPeak.exchange (0.0f));
         picture.update (plugin.works ? plugin.numChannels.load() : 0, plugin.bypass->get(), frozen && holding,
                         plugin.strength->get() / 100.0f);
         meter.update (plugin.reductions, plugin.numChannels);
-        const bool filling = plugin.isFilling();
+        const bool filling = plugin.isFilling() && job == Plugin::removeStatic;
+        autoGainButton.setButtonText (! plugin.autoGain->get() ? juce::String ("Auto gain")
+                                      : job == Plugin::saturator ? juce::String ("Auto gain: the saturator has its own")
+                                                                 : "Auto gain: " + decibels (juce::Decibels::gainToDecibels (plugin.makeup.load())));
         fillShown = juce::jmax (plugin.fillPeak.exchange (0.0f), 0.9f * fillShown);  // falls slowly
-        fillLevel.setText (! filling ? juce::String ("off") : fillShown < 0.0001f ? juce::String ("nothing to fill")
+        fillLevel.setText (job == Plugin::saturator ? juce::String (plugin.isFilling() ? "on the whole sound" : "needs Fill drive")
+                           : ! filling ? juce::String ("off") : fillShown < 0.0001f ? juce::String ("nothing to fill")
                                                       : "fill: " + juce::String (juce::roundToInt (juce::Decibels::gainToDecibels (fillShown))) + " dB",
                            juce::dontSendNotification);
         listenFillButton.setEnabled (filling);
@@ -692,8 +842,11 @@ private:
         }
         exportButton.setEnabled (! resonances.dips.empty());
         noteTime = juce::jmax (0, noteTime - 1);
-        message.setText (noteTime > 0 ? note : plugin.works ? "Working. Delay: 142 ms"
-                                                            : "Not working: set the project to 48 or 96 kHz",
+        message.setText (noteTime > 0 ? note
+                         : ! plugin.works ? juce::String ("Not working: set the project to 48 or 96 kHz")
+                         : job == Plugin::equalizer ? juce::String ("Only an equalizer now: no static is removed")
+                         : job == Plugin::saturator ? juce::String ("Only a saturator now: no static is removed")
+                                                    : juce::String ("Working. Delay: 142 ms"),
                          juce::dontSendNotification);
     }
     void show (const juce::String& text)
@@ -773,7 +926,8 @@ private:
     juce::TextButton listenFillButton { "Listen to fill" };
     juce::Label fillLevel;
     QualityBox playbackBox, renderingBox;
-    juce::ToggleButton button { "Bypass" }, listenButton { "Delta" };
+    juce::ToggleButton button { "Bypass" }, listenButton { "Delta" }, autoGainButton { "Auto gain" };
+    juce::TextButton equalizerButton { "Emphasis as equalizer" }, saturatorButton { "Fill drive as saturator" };
     juce::TextButton freezeButton { "Freeze" }, exportButton { "Export..." };
     Resonances resonances;  // of the frozen reduction
     Curve dipsOf {};
@@ -796,7 +950,8 @@ private:
     juce::ButtonParameterAttachment bypassLink, listenLink, freezeLink;
     juce::SliderParameterAttachment strengthLink, attackLink, lowLink, highLink, pauseLink;
     std::vector<std::unique_ptr<juce::SliderParameterAttachment>> bandLinks;
-    juce::ButtonParameterAttachment listenFillLink;
+    juce::ButtonParameterAttachment listenFillLink, autoGainLink;
+    juce::ParameterAttachment functionLink;
     juce::SliderParameterAttachment fillAmountLink, fillDriveLink, fillToneLink, fillMemoryLink, fillSmoothLink, fillWidthLink, fillLowsLink, fillMovementLink;
     juce::ComboBoxParameterAttachment modeLink, playbackLink, renderingLink;
 };

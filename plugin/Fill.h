@@ -1,17 +1,30 @@
 // Fills the holes that the reduction made with harmonics of the music itself: tape and transformer
 // saturation of the cleaned sound, only in the holes. Up to 100 % drive it stays below the music around them.
+// It can also saturate the whole sound before the reduction, as loud as it was.
 // fill.py explains it, and does exactly the same. Change both together. Plain C++, no JUCE.
 #pragma once
 #include <complex>
 #include <vector>
+
+// What the fill has learnt about the music. Freeze keeps it, so the fill does not change any more.
+struct FillMemory
+{
+    static constexpr int bins = 848;
+    bool held = false;
+    float loudness = 0.01f;  // the average power of the music
+    float usual[bins] {};    // the usual level around every frequency
+    float steady[bins] {};   // how much standing tones are turned down, in dB
+};
 
 struct FillSettings
 {
     bool on = false;
     float amount = 1.0f, drive = 0.5f, tone = 0.5f, memory = 0.5f, smooth = 0.5f, width = 0.0f;  // 0 to 1, drive 0 to 2
     int quality = 2;        // the saturation works at 1, 2 or 4 times 48 kHz
-    float strength = 1.0f;  // of the reduction that made the holes
-    bool fixed = false;     // the reduction is frozen
+    const float* amounts = nullptr;  // Amounts::wanted of the reduction that made the holes, or nothing for 1
+    const float* curve = nullptr;    // the frozen reduction: how loud every frequency still is, 0 to 1
+    FillMemory* keep = nullptr;   // where Freeze keeps what is learnt
+    bool whole = false;     // saturate everything instead of filling holes
     float lows = 0.0f;      // -8 to 8 dB: a very gentle low shelf in front of the saturation
     float movement = 0.0f;  // 0 to 2
     bool playing = false;   // then "time" is the place in the song, in samples of the host
@@ -95,8 +108,8 @@ public:
     explicit Fill (int times, int channel = 0);  // 1: 48 kHz, 2: 96 kHz. 0 is left, 1 is right.
     void reset();
     // Takes the sound before and after the reduction. Gives both back later, and what belongs into
-    // the holes at the same moment.
-    void process (float* before, float* after, float* fill, int count, const FillSettings&);
+    // the holes at the same moment. gates: how much of the reduction was applied, or nothing for all of it.
+    void process (float* before, float* after, const float* gates, float* fill, int count, const FillSettings&);
 
 private:
     using Complex = std::complex<float>;
@@ -105,19 +118,22 @@ private:
 
     void clear();
     void block (const FillSettings&);
+    void hold (const FillSettings&);
     void followLoudness();
     void lookAtHoles (const FillSettings&);
     void addHarmonics (const FillSettings&);
     void loudEnough (const FillSettings&);
+    void fillHoles (const FillSettings&, size_t place);
+    float asLoudAsBefore (size_t place);
     void addGrain();
     void roundPeaks (float amount);
-    void aroundLevel (const float* power, const float* solid, float root, float* result) const;
+    void aroundLevel (const float* power, const float* solid, float* result) const;
 
     const int times, size, step;  // of the window and between the windows, at the sample rate of the host
     Fourier fourier;
     std::vector<Fourier> richFourier;       // for 1, 2 and 4 times the rate of the host
     std::vector<std::vector<float>> shapes;  // the windows for them
-    std::vector<float> beforeIn, afterIn, beforeLater, afterLater, copySum, outSum, grainSum, grainNow, ready, latest, richIn, upper, upper2, waiting;
+    std::vector<float> beforeIn, afterIn, gateIn, beforeLater, afterLater, copySum, outSum, grainSum, grainNow, ready, latest, richIn, upper, upper2, waiting;
     std::vector<Complex> work;
     Doubler first, second;
     Saturation saturation;
@@ -125,18 +141,20 @@ private:
     std::vector<float> reading;  // the filter that reads between two samples
     double clock = 0.0, frameTime = 0.0;  // the place in the song: samples at 48 kHz, and seconds
     double delayIs = 0.0;
-    float biasIs = 0.0f, envelope = 0.0f, total[kept] {};
+    float biasIs = 0.0f, envelope = 0.0f, total[kept] {}, heardPower[kept] {};
     int position = 0, delayed = 0, waitingPlace = 0, quality = 0, up = 1;
-    bool working = false;
-    float smoothIs = -1.0f, lowsIs = 0.0f, weights[back + later + 1] {};
+    bool working = false, whole = false;
+    const FillMemory* held = nullptr;  // while it is frozen
+    float smoothIs = -1.0f, lowsIs = 0.0f, soundIs = 0.0f, weights[back + later + 1] {};
     long long frame = 0;
 
     double usualPower = 0.0;  // of the fill in the last 30 ms
-    double average = 0.0;  // the loudness of the music
-    int averaged = 0, usualCount = 0, steadyCount = 0;
+    struct Loudness { double average = 0.0; int count = 0; } loudnesses[2];  // of the sound after and before the reduction
+    int usualCount = 0, steadyCount = 0, matched = 0;
+    double matchBefore = 0.0, matchAfter = 0.0;  // the loudness of the whole sound before and after the saturation
     float volume[kept] {};
     bool music[kept] {};
     std::vector<float> hole[kept], solid[kept], around[kept];
-    std::vector<float> near, farther, shelf, lowShelf, high, depth, power, ceiling, usual, mean, logs, scratch[4];
+    std::vector<float> near, farther, shelf, lowShelf, high, depth, power, ceiling, usual, mean, logs, ear, scratch[4];
     std::vector<Complex> rich;
 };

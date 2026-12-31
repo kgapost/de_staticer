@@ -15,10 +15,8 @@ public:
     explicit Cleaner96 (const float* weights);
     void reset();
     void process (float* samples, int count);
-    void setStrength (float s) { cleaner.setStrength (s); }
+    void setAmounts (const float* a) { cleaner.setAmounts (a); }
     void setPause (float db) { cleaner.setPause (db); }
-    void setRange (float from, float to) { cleaner.setRange (from, to); }
-    void setFreeze (bool f) { cleaner.setFreeze (f); }
     void setReduction (Reduction* r, bool report) { cleaner.setReduction (r, report); }
 
 private:

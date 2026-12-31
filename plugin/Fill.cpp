@@ -1,4 +1,5 @@
 #include "Fill.h"
+#include "Reduction.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -46,6 +47,13 @@ double wander (double x, std::uint32_t seed)
         return a + (b - a) * part * part * (3.0 - 2.0 * part);
     };
     return (smooth (x, seed) + 0.5 * smooth (2.7 * x, seed + 100)) / 1.5;
+}
+
+// How much a tone that stands still is turned down, in dB. moving is 0 if it is always equally loud.
+float steadyGain (float mean, float logs)
+{
+    const float moving = 10.0f * (std::log10 (mean) - logs);
+    return -steadyDb * std::clamp (1.0f - moving / 6.0f, 0.0f, 1.0f);
 }
 
 // Averages over the neighbours, a third of the way to them.
@@ -243,11 +251,11 @@ std::complex<float> Movement::grain (long long frame, int bin) const
 
 Fill::Fill (int t, int channel)
     : times (t), size (window * t), step (hop * t), fourier (size),
-      beforeIn ((size_t) size), afterIn ((size_t) size), beforeLater ((size_t) (delay * t)), afterLater ((size_t) (delay * t)),
+      beforeIn ((size_t) size), afterIn ((size_t) size), gateIn ((size_t) size), beforeLater ((size_t) (delay * t)), afterLater ((size_t) (delay * t)),
       copySum ((size_t) size), outSum ((size_t) size), grainSum ((size_t) size), grainNow ((size_t) step), ready ((size_t) step), latest ((size_t) ((past + 2 * ahead) * t + step)), richIn ((size_t) (4 * size)),
       upper ((size_t) (4 * step)), upper2 ((size_t) (4 * step)), waiting ((size_t) (late * t)), work ((size_t) (4 * size)), movement (channel), rich (bins)
 {
-    static_assert (Movement::early + Movement::taps / 2 <= ahead);
+    static_assert (Movement::early + Movement::taps / 2 <= ahead && FillMemory::bins == bins);
     for (int p = 0; p <= between; ++p)
         for (int k = 1 - Movement::taps / 2; k <= Movement::taps / 2; ++k)
         {
@@ -263,7 +271,7 @@ Fill::Fill (int t, int channel)
         shapes.push_back (std::move (s));
     }
     lowShelf.assign (bins, 1.0f);
-    for (auto* v : { &near, &farther, &shelf, &high, &depth, &power, &ceiling, &usual, &mean, &logs, &scratch[0], &scratch[1], &scratch[2], &scratch[3] })
+    for (auto* v : { &near, &farther, &shelf, &high, &depth, &power, &ceiling, &usual, &mean, &logs, &ear, &scratch[0], &scratch[1], &scratch[2], &scratch[3] })
         v->assign (bins, 0.0f);
     for (int i = 0; i < kept; ++i)
         for (auto* v : { &hole[i], &solid[i], &around[i] })
@@ -271,6 +279,7 @@ Fill::Fill (int t, int channel)
     for (int b = 0; b < bins; ++b)
     {
         const double f = std::max (1.0, b * 48000.0 / window);
+        ear[(size_t) b] = earWeight (b);
         near[(size_t) b] = (float) std::exp (-1.0 / std::max (4.0, 0.12 * b));
         shelf[(size_t) b] = decibelGain ((float) (-shelfDb / (1.0 + std::pow (10000.0 / f, 8.0))));
         high[(size_t) b] = (float) std::clamp (std::log2 (f / 200.0) / std::log2 (40.0), 0.0, 1.0);
@@ -280,17 +289,19 @@ Fill::Fill (int t, int channel)
 
 void Fill::reset()
 {
-    for (auto* v : { &beforeIn, &afterIn, &beforeLater, &afterLater })
+    for (auto* v : { &beforeIn, &afterIn, &beforeLater, &afterLater, &usual, &mean, &logs })
         std::fill (v->begin(), v->end(), 0.0f);
-    position = delayed = averaged = 0;
+    std::fill (gateIn.begin(), gateIn.end(), 1.0f);
+    position = delayed = usualCount = steadyCount = 0;
     clock = 0.0;
-    average = 0.0;
+    loudnesses[0] = {};  // but the other one stays, so the saturator sounds the same after a jump in the song
     clear();
 }
 
+// Forgets the sound, but not what was learnt from it.
 void Fill::clear()
 {
-    for (auto* v : { &copySum, &outSum, &grainSum, &ready, &latest, &richIn, &waiting, &usual, &mean, &logs })
+    for (auto* v : { &copySum, &outSum, &grainSum, &ready, &latest, &richIn, &waiting })
         std::fill (v->begin(), v->end(), 0.0f);
     for (int i = 0; i < kept; ++i)
     {
@@ -298,17 +309,18 @@ void Fill::clear()
             std::fill (v->begin(), v->end(), 0.0f);
         volume[i] = 1.0f;
         music[i] = false;
+        total[i] = heardPower[i] = 0.0f;
     }
     first.reset();
     second.reset();
     saturation.reset();
-    waitingPlace = usualCount = steadyCount = 0;
+    waitingPlace = 0;
     usualPower = 0.0;
     envelope = 0.0f;
     frame = 0;
 }
 
-void Fill::process (float* before, float* after, float* fill, int count, const FillSettings& s)
+void Fill::process (float* before, float* after, const float* gates, float* fill, int count, const FillSettings& s)
 {
     if (s.playing)
         clock = (double) s.time / times;
@@ -320,6 +332,7 @@ void Fill::process (float* before, float* after, float* fill, int count, const F
             const auto to = (size_t) (size - step + position + i);
             beforeIn[to] = before[i];
             afterIn[to] = after[i];
+            gateIn[to] = gates != nullptr ? gates[i] : 1.0f;
             before[i] = std::exchange (beforeLater[(size_t) delayed], before[i]);
             after[i] = std::exchange (afterLater[(size_t) delayed], after[i]);
             delayed = (delayed + 1) % (delay * times);
@@ -327,6 +340,7 @@ void Fill::process (float* before, float* after, float* fill, int count, const F
         }
         before += n;
         after += n;
+        gates += gates != nullptr ? n : 0;
         fill += n;
         count -= n;
         position += n;
@@ -335,19 +349,42 @@ void Fill::process (float* before, float* after, float* fill, int count, const F
         {
             position = 0;
             block (s);
-            for (auto* v : { &beforeIn, &afterIn })
+            for (auto* v : { &beforeIn, &afterIn, &gateIn })
                 std::copy (v->begin() + step, v->end(), v->begin());
         }
     }
 }
 
+// Freeze: from now on nothing is learnt any more. If it has not heard enough yet, it first listens for a second.
+void Fill::hold (const FillSettings& s)
+{
+    held = nullptr;
+    if (s.keep == nullptr)
+        return;
+    if (s.curve == nullptr)
+        s.keep->held = false;
+    else if (! s.keep->held && steadyCount >= 94)
+    {
+        s.keep->loudness = (float) loudnesses[0].average;
+        for (int b = 0; b < bins; ++b)
+        {
+            s.keep->usual[b] = usual[(size_t) b];
+            s.keep->steady[b] = steadyGain (mean[(size_t) b], logs[(size_t) b]);
+        }
+        s.keep->held = true;
+    }
+    if (s.keep->held)
+        held = s.keep;
+}
+
 void Fill::block (const FillSettings& s)
 {
-    const bool on = s.on && s.strength > 0.0f;
-    if (on != working || s.quality != quality)
+    hold (s);
+    if (s.on != working || s.quality != quality || s.whole != whole)
     {
         clear();
-        working = on;
+        working = s.on;
+        whole = s.whole;
         quality = s.quality;
         up = std::max (1, quality / times);
         saturation.prepare (48000.0 * times * up);
@@ -364,6 +401,11 @@ void Fill::block (const FillSettings& s)
             w /= sum;
         smoothIs = s.smooth;
     }
+    if (const float sound = s.drive + 10.0f * s.tone + 100.0f * s.memory + 1000.0f * s.lows; sound != soundIs)
+    {
+        soundIs = sound;
+        matched = std::min (matched, 30);  // the saturation is louder or quieter now, so follow it quickly
+    }
     if (s.lows != lowsIs)
     {
         for (int b = 0; b < bins; ++b)
@@ -377,7 +419,7 @@ void Fill::block (const FillSettings& s)
     addHarmonics (s);
     loudEnough (s);
     addGrain();
-    roundPeaks (s.smooth);
+    roundPeaks (whole ? 0.0f : s.smooth);
     ++frame;
 }
 
@@ -387,7 +429,7 @@ void Fill::addGrain()
     const float up = (float) (1.0 - std::exp (-1.0 / (0.001 * 48000.0 * times))), down = (float) (1.0 - std::exp (-1.0 / (0.02 * 48000.0 * times)));
     for (int i = 0; i < step; ++i)
     {
-        const float now = afterLater[(size_t) ((delayed + ahead * times + i) % (delay * times))], power2 = now * now;
+        const float now = (whole ? beforeLater : afterLater)[(size_t) ((delayed + ahead * times + i) % (delay * times))], power2 = now * now;
         envelope += (power2 > envelope ? up : down) * (power2 - envelope);
         ready[(size_t) i] += grainNow[(size_t) i] * std::sqrt (envelope);
     }
@@ -432,28 +474,41 @@ void Fill::roundPeaks (float amount)
     }
 }
 
-// Brings the music to the usual loudness. Pauses do not count.
+// Brings the music to the usual loudness. Pauses do not count. For the whole sound this is the loudness of
+// the sound that comes in: it does not depend on the reduction or on Freeze.
 void Fill::followLoudness()
 {
-    double now = 0.0;
-    for (int i = size - step; i < size; ++i)
-        now += (double) afterIn[(size_t) i] * afterIn[(size_t) i];
-    now /= step;
-    const auto place = (size_t) (frame % kept);
-    music[place] = now > 1e-10 && (averaged == 0 || now >= 1e-3 * average);
-    if (music[place])
+    for (bool input : { false, true })
     {
-        if (averaged > 0 && now > 1e3 * std::max (average, 1e-10))
-            averaged = 0;  // everything before was only noise
-        averaged = std::min (averaged + 1, 1000000);
-        average += std::max (1.0 / 560.0, 1.0 / averaged) * (now - average);
+        const auto& sound = input ? beforeIn : afterIn;
+        auto& l = loudnesses[input ? 1 : 0];
+        double now = 0.0;
+        for (int i = size - step; i < size; ++i)
+            now += (double) sound[(size_t) i] * sound[(size_t) i];
+        now /= step;
+        const bool fixed = ! input && held != nullptr;
+        const double usually = fixed ? held->loudness : l.average;
+        const bool plays = now > 1e-10 && ((! fixed && l.count == 0) || now >= 1e-3 * usually);
+        if (plays && ! fixed)
+        {
+            if (l.count > 0 && now > 1e3 * std::max (l.average, 1e-10))
+                l.count = 0;  // everything before was only noise
+            l.count = std::min (l.count + 1, 1000000);
+            l.average += std::max (1.0 / 560.0, 1.0 / l.count) * (now - l.average);
+        }
+        if (input == whole)
+        {
+            const auto place = (size_t) (frame % kept);
+            music[place] = plays;
+            volume[place] = (float) (loudness / std::sqrt (std::max (fixed ? usually : l.average, 1e-10)));
+        }
     }
-    volume[place] = (float) (loudness / std::sqrt (std::max (average, 1e-10)));
 }
 
 // The level next to every frequency, between the lower and the higher side. The holes do not count.
-void Fill::aroundLevel (const float* p, const float* part, float root, float* result) const
+void Fill::aroundLevel (const float* p, const float* part, float* result) const
 {
+    constexpr float root = 0.1f;  // close to 0 is the typical level, also between the harmonics
     const auto pass = [&] (int from, int to, int way, bool last)
     {
         float top = 0.0f, bottom = 0.0f;
@@ -467,7 +522,7 @@ void Fill::aroundLevel (const float* p, const float* part, float root, float* re
     };
     auto* powered = const_cast<float*> (scratch[0].data());
     for (int b = 0; b < bins; ++b)
-        powered[b] = (root == 0.5f ? std::sqrt (p[b] + 1e-9f) : std::pow (p[b] + 1e-9f, root)) * part[b];
+        powered[b] = std::pow (p[b] + 1e-9f, root) * part[b];
     pass (0, bins, 1, false);
     pass (bins - 1, -1, -1, true);
 }
@@ -489,15 +544,38 @@ void Fill::lookAtHoles (const FillSettings& s)
         rich[(size_t) b] = { a.imag(), -a.real() };
         power[(size_t) b] = std::norm (a);
     }
+    if (whole)
+    {
+        heardPower[place] = 0.0f;
+        for (int b = 0; b < bins; ++b)
+        {
+            const auto y = std::conj (work[(size_t) ((size - b) % size)]);
+            rich[(size_t) b] = 0.5f * scale * (work[(size_t) b] + y);
+            power[(size_t) b] = std::norm (rich[(size_t) b]);
+            rich[(size_t) b] *= lowShelf[(size_t) b];
+            solid[place][(size_t) b] = hole[place][(size_t) b] = 1.0f;
+            heardPower[place] += ear[(size_t) b] * power[(size_t) b];
+        }
+    }
     total[place] = 0.0f;
     for (int b = 0; b < bins; ++b)
         total[place] += power[(size_t) b];
+    if (whole)
+    {
+        aroundLevel (power.data(), solid[place].data(), around[place].data());
+        return;
+    }
     soften (old.data(), scratch[2].data(), bins);
     soften (power.data(), scratch[3].data(), bins);
-    const float extra = std::min (8.0f, 2.0f / s.strength - 1.0f);
+    float gate = 0.0f;  // how much of the frozen reduction was applied in this window
+    if (s.curve != nullptr)
+        for (int i = 0; i < size; ++i)
+            gate += gateIn[(size_t) i] * shape[(size_t) i] * shape[(size_t) i] * 2.0f / (float) size;
     for (int b = 0; b < bins; ++b)
     {
-        const float exact = std::max (0.0f, 10.0f * std::log10 ((scratch[2][(size_t) b] + quiet) / (scratch[3][(size_t) b] + quiet)));
+        const float exact = std::max (0.0f, s.curve != nullptr ? -20.0f * std::log10 (std::max (1e-6f, 1.0f - gate * (1.0f - s.curve[b])))
+                                                               : 10.0f * std::log10 ((scratch[2][(size_t) b] + quiet) / (scratch[3][(size_t) b] + quiet)));
+        const float extra = s.amounts == nullptr ? 1.0f : std::clamp (2.0f / std::max (0.01f, s.amounts[b]) - 1.0f, 0.0f, 8.0f);
         depth[(size_t) b] = exact;
         solid[place][(size_t) b] = std::pow (10.0f, -exact / 5.0f) + 1e-6f;
         // The copy gets much deeper holes, less highs, and more or less lows.
@@ -514,7 +592,7 @@ void Fill::lookAtHoles (const FillSettings& s)
     }
     for (int b = 0; b < bins; ++b)
         hole[place][(size_t) b] = 1.0f - decibelGain (-depth[(size_t) b]);
-    aroundLevel (power.data(), solid[place].data(), s.fixed ? 0.5f : 0.1f, around[place].data());
+    aroundLevel (power.data(), solid[place].data(), around[place].data());
 }
 
 // Back to sound, saturate it, and look at the frequencies again.
@@ -580,7 +658,105 @@ void Fill::addHarmonics (const FillSettings& s)
         rich[(size_t) b] = work[(size_t) b] / (float) (times * up);
 }
 
-// Keeps what falls into the holes. It follows the music around them, and gets louder than it only above 100 % drive.
+// Leaves only what falls into the holes in "rich". It follows the music around them.
+// scratch[0] gets the loudness of the grain compared to the music, and scratch[3] what standing tones get, in dB.
+void Fill::fillHoles (const FillSettings& s, size_t place)
+{
+    const bool learns = music[place] && held == nullptr;
+    const long long now = frame - later;
+    for (int b = 0; b < bins; ++b)
+    {
+        float sum = 0.0f;
+        for (int o = -back; o <= later; ++o)
+            sum += weights[o + back] * around[(size_t) (std::max (0LL, now + o) % kept)][(size_t) b];
+        ceiling[(size_t) b] = safe * std::min (around[place][(size_t) b], sum);
+        power[(size_t) b] = std::norm (rich[(size_t) b]);
+    }
+    if (learns)
+    {
+        usualCount = std::min (usualCount + 1, 1000000);
+        const float speed = std::max (1.0f / 140.0f, 1.0f / (float) usualCount);
+        for (int b = 0; b < bins; ++b)
+            usual[(size_t) b] += speed * (ceiling[(size_t) b] - usual[(size_t) b]);
+    }
+    const float* normal = held != nullptr ? held->usual : usual.data();
+    auto& beside = scratch[1];
+    aroundLevel (power.data(), solid[place].data(), beside.data());
+
+    // The level of the harmonics inside of the hole.
+    auto &own = scratch[2], &part = scratch[3];
+    const auto* h = hole[place].data();
+    float top = 0.0f, bottom = 0.0f;
+    for (int b = 0; b < bins; ++b)
+    {
+        const float w = h[b] * h[b];
+        top = w * power[(size_t) b] + near[(size_t) b] * top;
+        bottom = w + near[(size_t) b] * bottom;
+        own[(size_t) b] = top;
+        part[(size_t) b] = bottom;
+    }
+    top = bottom = 0.0f;
+    for (int b = bins - 1; b >= 0; --b)
+    {
+        const float w = h[b] * h[b];
+        own[(size_t) b] += near[(size_t) b] * top;
+        part[(size_t) b] += near[(size_t) b] * bottom;
+        top = w * power[(size_t) b] + near[(size_t) b] * top;
+        bottom = w + near[(size_t) b] * bottom;
+    }
+
+    auto& grains = scratch[0];
+    for (int b = 0; b < bins; ++b)
+    {
+        const float most = ceiling[(size_t) b];
+        const float target = most * std::pow (std::min (1.0f, most / (normal[b] + 1e-9f)), expand);
+        const float inside = own[(size_t) b] / (part[(size_t) b] + 1e-9f);
+        grains[(size_t) b] = h[b] * std::sqrt (target / (total[place] + 0.01f));
+        const float tilt = -18.0f * (s.tone > 0.5f ? (s.tone - 0.5f) * (1.0f - high[(size_t) b]) : (0.5f - s.tone) * high[(size_t) b]);
+        const float gain = std::sqrt (std::min (target / (inside + 1e-9f), lift * target / beside[(size_t) b]));
+        rich[(size_t) b] *= h[b] * gain * decibelGain (tilt);
+        power[(size_t) b] = std::norm (rich[(size_t) b]);
+    }
+
+    // What stays at the same level for seconds sounds like static again.
+    if (learns)
+    {
+        soften (power.data(), scratch[2].data(), bins);
+        steadyCount = std::min (steadyCount + 1, 1000000);
+        const float speed = std::max (0.01f, 1.0f / (float) steadyCount);
+        for (int b = 0; b < bins; ++b)
+        {
+            const float p = scratch[2][(size_t) b] + 1e-6f;
+            mean[(size_t) b] += speed * (p - mean[(size_t) b]);
+            logs[(size_t) b] += speed * (std::log10 (p) - logs[(size_t) b]);
+        }
+    }
+    for (int b = 0; b < bins; ++b)
+        scratch[3][(size_t) b] = held != nullptr ? held->steady[b] : steadyCount > 0 ? steadyGain (mean[(size_t) b], logs[(size_t) b]) : 0.0f;
+}
+
+// For the whole sound: undoes the low shelf, and returns what makes it as loud as it was.
+float Fill::asLoudAsBefore (size_t place)
+{
+    float sum = 0.0f;
+    for (int b = 0; b < bins; ++b)
+    {
+        rich[(size_t) b] /= lowShelf[(size_t) b];
+        sum += ear[(size_t) b] * std::norm (rich[(size_t) b]);
+        scratch[0][(size_t) b] = std::sqrt (around[place][(size_t) b] / (total[place] + 0.01f));
+        scratch[3][(size_t) b] = 0.0f;
+    }
+    if (music[place])
+    {
+        matched = std::min (matched + 1, 1000000);
+        const double speed = std::max (1.0 / 280.0, 1.0 / matched);  // 3 seconds
+        matchBefore += speed * (heardPower[place] - matchBefore);
+        matchAfter += speed * (sum - matchAfter);
+    }
+    return matchAfter > 0.0 ? (float) std::sqrt (matchBefore / matchAfter) : 1.0f;
+}
+
+// Makes the harmonics as loud as they should be, moves them, and goes back to sound.
 void Fill::loudEnough (const FillSettings& s)
 {
     const long long now = frame - later;  // the saturation is this much later
@@ -589,89 +765,28 @@ void Fill::loudEnough (const FillSettings& s)
     if (now >= 0)
     {
         const auto place = (size_t) (now % kept);
-        for (int b = 0; b < bins; ++b)
+        float loud = 1.0f, match = 1.0f;
+        if (whole)
+            match = asLoudAsBefore (place);
+        else
         {
-            float sum = 0.0f;
-            for (int o = -back; o <= later; ++o)
-                sum += weights[o + back] * around[(size_t) (std::max (0LL, now + o) % kept)][(size_t) b];
-            ceiling[(size_t) b] = safe * std::min (around[place][(size_t) b], sum);
-            power[(size_t) b] = std::norm (rich[(size_t) b]);
+            fillHoles (s, place);
+            loud = s.amount * std::min (1.0f, 10.0f * s.drive) * decibelGain (louderDb * std::max (s.drive - 1.0f, 0.0f));
         }
-        if (music[place])
-        {
-            usualCount = std::min (usualCount + 1, 1000000);
-            const float speed = std::max (1.0f / 140.0f, 1.0f / (float) usualCount);
-            for (int b = 0; b < bins; ++b)
-                usual[(size_t) b] += speed * (ceiling[(size_t) b] - usual[(size_t) b]);
-        }
-        auto& beside = scratch[1];
-        aroundLevel (power.data(), solid[place].data(), s.fixed ? 0.5f : 0.1f, beside.data());
-
-        // The level of the harmonics inside of the hole.
-        auto &own = scratch[2], &part = scratch[3];
-        const auto* h = hole[place].data();
-        float top = 0.0f, bottom = 0.0f;
-        for (int b = 0; b < bins; ++b)
-        {
-            const float w = h[b] * h[b];
-            top = w * power[(size_t) b] + near[(size_t) b] * top;
-            bottom = w + near[(size_t) b] * bottom;
-            own[(size_t) b] = top;
-            part[(size_t) b] = bottom;
-        }
-        top = bottom = 0.0f;
-        for (int b = bins - 1; b >= 0; --b)
-        {
-            const float w = h[b] * h[b];
-            own[(size_t) b] += near[(size_t) b] * top;
-            part[(size_t) b] += near[(size_t) b] * bottom;
-            top = w * power[(size_t) b] + near[(size_t) b] * top;
-            bottom = w + near[(size_t) b] * bottom;
-        }
-
-        auto& grains = scratch[0];
-        for (int b = 0; b < bins; ++b)
-        {
-            const float most = ceiling[(size_t) b];
-            const float target = most * std::pow (std::min (1.0f, most / (usual[(size_t) b] + 1e-9f)), expand);
-            const float inside = own[(size_t) b] / (part[(size_t) b] + 1e-9f);
-            grains[(size_t) b] = h[b] * std::sqrt (target / (total[place] + 0.01f));
-            const float tilt = -18.0f * (s.tone > 0.5f ? (s.tone - 0.5f) * (1.0f - high[(size_t) b]) : (0.5f - s.tone) * high[(size_t) b]);
-            const float gain = std::sqrt (std::min (target / (inside + 1e-9f), lift * target / beside[(size_t) b]));
-            rich[(size_t) b] *= h[b] * gain * decibelGain (tilt);
-            power[(size_t) b] = std::norm (rich[(size_t) b]);
-        }
-
-        // What stays at the same level for seconds sounds like static again.
-        soften (power.data(), scratch[2].data(), bins);
-        if (music[place])
-            steadyCount = std::min (steadyCount + 1, 1000000);
-        const float speed = std::max (0.01f, 1.0f / (float) std::max (1, steadyCount));
-        const float loud = s.amount * std::min (1.0f, 10.0f * s.drive) * decibelGain (louderDb * std::max (s.drive - 1.0f, 0.0f));
         const bool moves = movement.amount > 0.0f;
         const double time = frameTime - later * hop / 48000.0;
         const auto number = (long long) std::floor (time * 48000.0 / hop + 1e-6);
+        const auto &grains = scratch[0], &steady = scratch[3];
+        auto& breath = scratch[2];
         if (moves)
-            movement.breath (time, high, scratch[3].data());
+            movement.breath (time, high, breath.data());
         const float grainGain = moves ? loud * movement.size (0.045f, 0.8f) * std::sqrt (1.5f) * 2.0f * window / 2.0f : 0.0f;
         for (int b = 0; b < bins; ++b)
         {
-            const float p = scratch[2][(size_t) b] + 1e-6f;
-            if (music[place])
-            {
-                mean[(size_t) b] += speed * (p - mean[(size_t) b]);
-                logs[(size_t) b] += speed * (std::log10 (p) - logs[(size_t) b]);
-            }
-            float gain = loud / volume[place];
-            if (steadyCount > 0)
-            {
-                const float moving = 10.0f * (std::log10 (mean[(size_t) b]) - logs[(size_t) b]);  // 0 dB: always the same
-                gain *= decibelGain (-steadyDb * std::clamp (1.0f - moving / 6.0f, 0.0f, 1.0f));
-            }
-            Complex v = rich[(size_t) b] * gain, noise;
+            Complex v = rich[(size_t) b] * (loud * match / volume[place] * decibelGain (steady[(size_t) b])), noise;
             if (moves)
             {
-                v *= scratch[3][(size_t) b];
+                v *= breath[(size_t) b];
                 noise = movement.grain (number, b) * (grainGain * grains[(size_t) b] * decibelGain (-6.0f * (1.0f - high[(size_t) b])));
             }
             if (b == 0)

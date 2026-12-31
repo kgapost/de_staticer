@@ -28,11 +28,19 @@ def level(x):
     return 20 * np.log10(np.sqrt(np.mean(x[SR // 2 : -SR // 2] ** 2)) + 1e-12)
 
 
+def curve_of(*holes):
+    """A frozen reduction for the fill: how loud every frequency still is."""
+    f = np.arange(fill.BINS) * SR / fill.WINDOW
+    return np.prod([np.where(np.abs(f - g) < 150, 0.01, 1) for g in holes], axis=0)
+
+
 def plugin_state(gains, freeze=True):
     """What getStateInformation() in plugin/Plugin.cpp writes, somewhere in the data of a DAW."""
     state = plugin_settings.FROZEN[:-1] + struct.pack("<?", freeze)
     for channel in gains:
         state += struct.pack("<?", True) + np.asarray(channel, "<f4").tobytes()
+    for c in range(2):  # only the left channel has heard enough for the fill
+        state += struct.pack("<?f", c == 0, 0.25) + np.concatenate([np.full(848, 3), np.full(848, -6), np.ones(848)]).astype("<f4").tobytes()
     return b"\x01\x00some header\x00\x01" + state + b"\x00the end"
 
 
@@ -54,22 +62,58 @@ class TestSettings(unittest.TestCase):
         self.assertLess(level(clean.fixed_eq(x, curve, 1, 30, 20000) - y), -45)
         np.testing.assert_allclose(clean.fixed_eq(x, curve, 0, 30, 20000), x, atol=1e-9)
 
-    def test_emphasis(self):
+    def test_freeze_keeps_the_tone(self):
+        """A tone that is only removed at times gets the fixed EQ that leaves it just as loud."""
+        gone = np.repeat(np.tile([1.0, 0.1, 0.5], 10), SR // 5)
+        x = tone(1000, 6) + tone(3000, 6)
+        y = tone(1000, 6) + gone * tone(3000, 6)
+        for emphasis in ((), [("bell", 6, 3000, 1)], [("bell", -10, 3000, 1)]):
+            amount = clean.amounts(1, emphasis=emphasis)
+            live = clean.soften(x, y, 1, emphasis=emphasis)
+            still = clean.fixed_eq(x, clean.typical_reduction(x, y, amount=amount), 1, 30, 20000, emphasis)
+            self.assertAlmostEqual(level(still - tone(1000, 6)), level(live - tone(1000, 6)), delta=0.2)
+
+    def test_emphasis_makes_the_reduction_stronger_or_weaker(self):
+        far = tone(100) + tone(1000) + tone(10000)
+        y = 10**-0.5 * far  # everything is reduced by 10 dB
+        bins = [round(f * 2048 / SR) for f in (100, 1000, 10000)]
+        for band, expected in ((("low shelf", -16, 400, 0.7), (1.6, None, 10)), (("low shelf", 6.02, 400, 0.7), (20, None, 10)),
+                               (("high shelf", -6.02, 3000, 0.7), (10, None, 5)), (("bell", 6.02, 1000, 1), (None, 20, None))):
+            out = clean.soften(far, y, 1, emphasis=[band])
+            amount = 10 * clean.amounts(1, emphasis=[band])[bins]
+            for i, (f, wanted) in enumerate(zip((100, 1000, 10000), expected)):
+                spectrum = [np.abs(np.fft.rfft(v[SR:-SR]))[f] for v in (far, out)]
+                db = 20 * np.log10(spectrum[0] / spectrum[1])
+                self.assertAlmostEqual(db, amount[i], delta=0.3)
+                if wanted:
+                    self.assertAlmostEqual(db, wanted, delta=0.4)
+
+    def test_auto_gain(self):
+        x = np.random.default_rng(0).standard_normal((3 * SR, 2)) * 0.1
+        self.assertAlmostEqual(clean.makeup(x, 0.5 * x, SR), 2, places=3)
+        self.assertEqual(clean.makeup(x, 0 * x, SR), 1)
+        self.assertEqual(clean.makeup(x, 0.01 * x, SR), 4)  # not more than 12 dB
+
+    def test_equalizer(self):
         x = tone(1000) + tone(3000)
-        np.testing.assert_array_equal(clean.emphasize(x, [("bell", 0, 1000, 1)]), x)
+        np.testing.assert_array_equal(clean.equalize(x, [("bell", 0, 1000, 1)]), x)
         bell, low, high = ("bell", 10, 3000, 8), ("low shelf", 10, 1700, 0.7), ("high shelf", 10, 1700, 0.7)
-        louder = clean.emphasize(x, [bell])
+        louder = clean.equalize(x, [bell])
         self.assertLess(level(louder - tone(1000) - 10**0.5 * tone(3000)), -35)
-        self.assertLess(level(clean.emphasize(x, [("bell", -16, 3000, 8)]) - clean.emphasize(x, [("bell", 16, 3000, 8)], back=True)), -120)
         far = tone(50) + tone(15000)
         for band, expected in ((low, 10**0.5 * tone(50) + tone(15000)), (high, tone(50) + 10**0.5 * tone(15000))):
-            self.assertLess(level(clean.emphasize(far, [band]) - expected), -30)
-            half = clean.emphasize(tone(1700), [band])  # a shelf does half of its gain at its frequency
+            self.assertLess(level(clean.equalize(far, [band]) - expected), -30)
+            half = clean.equalize(tone(1700), [band])  # a shelf does half of its gain at its frequency
             self.assertAlmostEqual(level(half) - level(tone(1700)), 5, delta=0.05)
         for bands in ([bell], [low, bell, ("bell", -16, 400, 2), high], [("high shelf", -16, 8000, 2)]):
-            self.assertLess(level(clean.emphasize(clean.emphasize(x, bands), bands, back=True) - x), -120)
             y = clean.clean_channel(x, SR, "still_peaks", strength=0, emphasis=bands)
             self.assertLess(level(y - x), -120)
+            np.testing.assert_allclose(clean.clean_channel(x, SR, "equalizer", emphasis=bands), clean.equalize(x, bands))
+        dry = clean.clean_channel(x, SR, "saturator", filling=fill.Settings(drive=0))
+        wet = clean.clean_channel(x, SR, "saturator", filling=fill.Settings(drive=100))
+        np.testing.assert_array_equal(dry, x)
+        self.assertGreater(level(wet - x), -40)
+        self.assertAlmostEqual(level(wet), level(x), delta=1.5)
 
     def test_fill(self):
         t = np.arange(4 * SR) / SR
@@ -79,19 +123,19 @@ class TestSettings(unittest.TestCase):
         gap = np.abs(f - 1000) < 150
         y = np.fft.irfft(np.fft.rfft(x) * ~gap, len(x))  # the note has lost its harmonic at 1000 Hz
         self.assertLess(np.abs(fill.fill(x, x)).max(), 1e-9)  # no holes
-        self.assertLess(np.abs(fill.fill(x, y, fill.Settings(strength=0))).max(), 1e-9)
+        self.assertLess(np.abs(fill.fill(x, y, fill.Settings(amounts=0, drive=0))).max(), 1e-9)
         self.assertEqual(np.abs(fill.fill(x, y, fill.Settings(drive=0))).max(), 0)  # off
-        out = fill.fill(x, y, fill.Settings(fixed=True))
+        out = fill.fill(x, y, fill.Settings(curve=curve_of(1000)))
         power = np.abs(np.fft.rfft(out)) ** 2
         self.assertGreater(power[gap].sum() / power.sum(), 0.97)  # only there
         self.assertGreater(power[np.abs(f - 1000) < 25].sum() / power.sum(), 0.8)  # and it is the harmonic
         self.assertLess(level(out), level(x - y))  # not louder than what is missing
         self.assertGreater(level(out), level(x - y) - 20)
-        left, right, again = (fill.fill(x, y, fill.Settings(fixed=True, movement=100, channel=c)) for c in (0, 1, 0))
+        left, right, again = (fill.fill(x, y, fill.Settings(curve=curve_of(1000), movement=100, channel=c)) for c in (0, 1, 0))
         np.testing.assert_array_equal(left, again)  # it moves in the same way every time
         self.assertGreater(level(left - right), level(left) - 20)
         self.assertAlmostEqual(level(left), level(out), delta=1.5)
-        more = fill.fill(x, y, fill.Settings(drive=200, fixed=True))
+        more = fill.fill(x, y, fill.Settings(drive=200, curve=curve_of(1000)))
         self.assertGreater(level(more), level(out) + 20)  # loud enough to be heard over the music
         power = np.abs(np.fft.rfft(more)) ** 2
         self.assertGreater(power[gap].sum() / power.sum(), 0.97)
@@ -121,7 +165,8 @@ class TestSettings(unittest.TestCase):
             path = Path(folder) / "state"
             for data in (plugin_state(gains), base64.b64encode(plugin_state(gains))):
                 path.write_bytes(data)
-                left, right = plugin_settings.frozen_reduction(path)
+                (left, memory), (right, nothing) = plugin_settings.frozen_reduction(path)
+                self.assertEqual((memory.loudness, memory.usual[5], memory.steady[5], nothing), (0.25, 3, -6, None))
                 self.assertAlmostEqual(left[128], 20, places=4)
                 self.assertAlmostEqual(right[200], 6.02, places=2)
                 self.assertAlmostEqual(np.sum(left) + np.sum(right), 26.02, places=2)
@@ -136,7 +181,7 @@ class TestSettings(unittest.TestCase):
             source = folder / "Gitarre ü, 1.wav"
             write_wav(source, np.stack([tone(440, 1), tone(550, 1)], axis=1), SR)
             target, removed = folder / "new" / "ö.wav", folder / "new" / "ö removed.wav"
-            options = ["--method", "still_peaks", "--mix", "50", "--pause=-40", "--low", "200", "--attack", "5",
+            options = ["--method", "still_peaks", "--mix", "50", "--auto-gain", "--pause=-40", "--low", "200", "--attack", "5",
                        "--emphasis-bell", "-6", "1800", "2", "--emphasis-bell", "3", "400", "1",
                        "--emphasis-low-shelf", "-2.5", "120", "0.7", "--emphasis-high-shelf", "0", "8000", "0.7",
                        "--fill-drive", "150", "--fill-amount", "80", "--fill-tone", "70", "--fill-lows", "-3", "--fill-movement", "120"]
