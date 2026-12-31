@@ -276,6 +276,18 @@ Version 0.6.0 was built on Windows 11 with Visual Studio 2022 Build Tools (MSVC 
 
 All commands are for PowerShell, in the folder of the repo.
 
+### To do now: put the new Gentler network into the plugin
+
+On 31 December 2026, `plugin/gentler.bin` got a new network that no longer damages electric bass. The networks are built into the plugin, so an old VST3 keeps the old one until you build it again. Only this one file of the plugin changed. The code, the settings and the size of the network are the same, so keep the version number, and saved projects keep their settings.
+
+1. `git pull`, then check that you have the new file. `(Get-FileHash plugin\gentler.bin).Hash` must start with `1B35C653`.
+2. Build as in step 3. The tools of step 1 are still there. Do **not** run `export_weights.py`: the `.bin` files in the repo are ready.
+3. Do steps 4 and 5. The first line of step 4 compares all three networks with Python.
+4. Install it (step 6) and check that the new network is really inside: render `lead1_mixed.wav` with Mode on **Gentler**. The new one gives 27% removed and -19.7 dB, the old one gave 51% and -20.7 dB. If you still get the old numbers, delete `plugin\build` and build again, and check that the DAW does not load another copy of the plugin.
+5. Tell the user: use **Gentler for bass**. Normal and Gentle still damage it.
+
+**Another build will probably follow.** Normal and Gentle are being trained with bass now. If the new ones are better, `network.bin` and `gentle.bin` change too, and this section will say so.
+
 ### Step 1: install the tools
 
 You need Git, CMake 3.22 or newer, 64-bit Python 3.10 to 3.13, and Visual Studio 2022 or its Build Tools with C++. Check what is there, and ask the user before you install the rest:
