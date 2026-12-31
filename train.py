@@ -8,15 +8,16 @@
     python train.py static-data              make long training audio with noise, bands and subtle static
     python train.py gentle --minutes 40      train the network that protects the music
     python train.py gentler --minutes 50     train the one that avoids every change above 1 dB
-    python train.py bigger_gentler --minutes 120   twice as many numbers, also with real songs (real_audio.py)
-    python train.py bigger_gentler_live --minutes 120
-    python train.py gentler_v2 --minutes 90       gentler, trained on with real songs (also gentler_live_v2)
-    python train.py gentler_live --minutes 70   the same for the plugin (gentle_live: gentle for the plugin)
+    python train.py more-data                make more difficult static, more varied music, bass,
+                                             cleaner guitars, and music with pauses
+    python train.py bigger_gentler --minutes 180   gentler with twice as many numbers
+    python train.py bigger_gentler_live --minutes 150
+    python train.py gentler_live --minutes 150   the same for the plugin (gentle_live: gentle for the plugin)
 """
 import argparse
 import os
 import time
-from collections import Counter
+from collections import Counter, deque
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -24,14 +25,21 @@ from pathlib import Path
 import numpy as np
 
 import make_test_audio as audio
-from hard_audio import make_static_example, make_hard_example
+from hard_audio import (make_bass_example, make_crunch_example, make_hard_example, make_pauses_example,
+                        make_static_example, make_varied_example)
 
 DATA = Path(__file__).parent / "training_audio"
+STRICT_DB = 0.7  # a little below the goal of 1 dB
 CHECKS = 24  # extra examples per set that are only used to watch the progress
 BATCH = 4
 
 # Every set of training audio: first seed, number of examples, length in seconds.
-SETS = {"audio": (0, 900, 8), "live": (2000, 600, 32), "hard": (3000, 900, 40), "static": (4000, 900, 40)}
+SETS = {"audio": (0, 900, 8), "live": (2000, 600, 32), "hard": (3000, 900, 40), "static": (4000, 900, 40),
+        "hard2": (20000, 900, 40), "static2": (30000, 900, 40), "varied": (40000, 900, 40), "pauses": (50000, 900, 40),
+        "bass": (70000, 900, 40), "crunch": (10000, 900, 40)}
+MAKERS = {"hard": make_hard_example, "hard2": make_hard_example, "static": make_static_example,
+          "static2": make_static_example, "varied": make_varied_example, "pauses": make_pauses_example,
+          "bass": make_bass_example, "crunch": make_crunch_example}
 
 
 @dataclass
@@ -45,7 +53,8 @@ class Recipe:
     clean_share: float = 0.0  # share of the clips that get clean music, with nothing to repair
     harm: float = 0.05  # how much every difference from the clean music is punished
     protect: float = 0.0  # how much damage to the music is punished, but not static that is left
-    strict: float = 0.0  # how much every change of the music above STRICT_DB is punished
+    strict: float = 0.0  # how much every change of the music above the limit is punished
+    limit: float = STRICT_DB  # in dB
     batch: int = BATCH
     size: int = 24  # channels of the network
     memory: int = 32  # numbers that it remembers for every frequency, twice
@@ -59,26 +68,27 @@ RECIPES = {
                           protect=0.6, batch=2),
     "gentler": Recipe(("live", "hard", "static", "static"), 12, "gentle", 1e-3, switch=0.25, clean_share=0.2,
                       protect=0.6, strict=2),
-    "gentler_live": Recipe(("live", "hard", "static", "static"), 18, "gentle_live", 1e-3, switch=0.5, clean_share=0.2,
+    "gentler_live": Recipe(("live", "live", "live", "hard", "hard", "hard2", "static", "static2", "varied", "varied",
+                            "bass", "bass", "crunch", "pauses"), 18, "gentler", 5e-4, switch=0.5, clean_share=0.2,
                            protect=0.6, strict=2, batch=2),
-    "bigger_gentler": Recipe(("live", "hard", "static", "static", "real", "real"), 12, "gentler", 1e-3, switch=0.25,
-                             clean_share=0.2, protect=0.6, strict=2, size=32, memory=48),
-    "bigger_gentler_live": Recipe(("live", "hard", "static", "static", "real", "real"), 18, "bigger_gentler", 1e-3,
-                                  switch=0.5, clean_share=0.2, protect=0.6, strict=2, batch=2, size=32, memory=48),
-    "gentler_v2": Recipe(("live", "hard", "static", "static", "real", "real"), 12, "gentler", 1e-3, switch=0.25,
-                         clean_share=0.2, protect=0.6, strict=2),
-    "gentler_live_v2": Recipe(("live", "hard", "static", "static", "real", "real"), 18, "gentler_live", 1e-3,
-                              switch=0.5, clean_share=0.2, protect=0.6, strict=2, batch=2),
+    # Twice as many numbers. Not used: hardly better, twice as slow, and the plugin cannot load them.
+    "bigger_gentler": Recipe(("live", "hard", "hard2", "static", "static2", "static2", "varied", "varied", "bass", "bass",
+                              "crunch", "crunch"), 12, "gentler", 1e-3, switch=0.25, clean_share=0.2, protect=0.6,
+                             strict=2, size=32, memory=48),
+    "bigger_gentler_live": Recipe(("live", "hard", "hard2", "static", "static2", "static2", "varied", "varied", "bass", "bass",
+                                   "crunch", "crunch", "pauses", "pauses"), 18, "bigger_gentler", 1e-3, switch=0.5,
+                                  clean_share=0.2, protect=0.6, strict=2, batch=2, size=32, memory=48),
 }
-STRICT_DB = 0.7  # a little below the goal of 1 dB
+BROKEN_STEPS = 5  # so many invalid steps in the last 50 mean that the training broke
+BROKEN_CHECK = 1.5  # the same for a check that is so many times worse than the best one
 
 
 def make_example(job):
     """One random piece of music with one random problem, as (input, clean)."""
     name, seed = job
     seconds = SETS[name][2]
-    if name in ("hard", "static"):
-        x, clean = (make_hard_example if name == "hard" else make_static_example)(seed, seconds)
+    if name in MAKERS:
+        x, clean = MAKERS[name](seed, seconds)
     else:
         rng = np.random.default_rng([seed, 99])
         clean, notes = audio.make_music(seed, audio.STYLES[seed % 3], seconds)
@@ -237,14 +247,14 @@ def train(kind, minutes, recipe, threads=4, device=None, out=None):
         for weight, wrong in ((recipe.harm, y - clean), (recipe.protect, damage(y, clean, x))):
             loss = loss + weight * torch.mean((power(wrong).sum((1, 2)) / music + small) ** 0.5)
         if recipe.strict:
-            loss = loss + recipe.strict * torch.mean(too_much(y, clean, x))
+            loss = loss + recipe.strict * torch.mean(too_much(y, clean, x, recipe.limit))
         return loss
 
     def check():
         model.eval()
         with torch.inference_mode():
             same = np.random.default_rng(1)
-            values = [loss_of(*batch(same, True)).item() for _ in range(CHECKS * len(set(recipe.data)) // recipe.batch)]
+            values = [loss_of(*batch(same, True)).item() for _ in range(3 * CHECKS * len(set(recipe.data)) // recipe.batch)]
         model.train()
         return float(np.mean(values))
 
@@ -252,22 +262,40 @@ def train(kind, minutes, recipe, threads=4, device=None, out=None):
     out.parent.mkdir(parents=True, exist_ok=True)
     start, step, skipped, best, last_check = time.time(), 0, 0, np.inf, 0.0
     print(f"before training: {check():.5f}", flush=True)
+
+    def copy():
+        return {k: v.detach().clone() for k, v in model.state_dict().items()}
+
+    # If the training breaks, it goes back to the last good network and continues more slowly.
+    good, speed, begin, invalid = copy(), 1.0, 0, deque(maxlen=50)
     while True:
         done = (time.time() - start) / (60 * minutes)
         if done >= 1 or time.time() - last_check > 60 * minutes / 15:
             value, last_check = check(), time.time()
             print(f"{(time.time() - start) / 60:5.1f} min, step {step}: {value:.5f} {dict(used)}", flush=True)
+            broken = not value <= BROKEN_CHECK * best  # also if it is not a number
             if value < best:
                 best = value
                 torch.save({k: v.cpu() for k, v in model.state_dict().items()}, out)
+            if not broken:
+                good = copy()
         if done >= 1:
             break
+        if broken or sum(invalid) >= BROKEN_STEPS:
+            speed /= 2
+            print(f"step {step}: broken, back to the last good network with speed {speed}", flush=True)
+            model.load_state_dict(good)
+            optimizer = torch.optim.AdamW(model.parameters(), recipe.rate, weight_decay=1e-4)
+            begin, broken = step, False
+            invalid.clear()
         for group in optimizer.param_groups:  # warm up, then slow down smoothly
-            group["lr"] = recipe.rate * min(1, (step + 1) / 100) * (0.02 + 0.98 * np.cos(done * np.pi / 2) ** 2)
+            group["lr"] = speed * recipe.rate * min(1, (step - begin + 1) / 100) * (0.02 + 0.98 * np.cos(done * np.pi / 2) ** 2)
         loss = loss_of(*batch(rng))
         optimizer.zero_grad()
         loss.backward()
-        if torch.isfinite(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)):
+        valid = bool(torch.isfinite(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)))
+        invalid.append(not valid)
+        if valid:
             optimizer.step()
         else:  # one invalid step would ruin the network for good
             skipped += 1
@@ -279,7 +307,7 @@ def train(kind, minutes, recipe, threads=4, device=None, out=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("what", choices=["data", "live-data", "hard-data", "static-data", *RECIPES])
+    parser.add_argument("what", choices=["data", "live-data", "hard-data", "static-data", "more-data", *RECIPES])
     parser.add_argument("--minutes", type=float, default=15)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--device", help="cuda or cpu (default: cuda if there is one)")
@@ -288,12 +316,15 @@ if __name__ == "__main__":
     recipe.add_argument("--data", nargs="+", choices=[*SETS, "real"])
     recipe.add_argument("--clip", type=float)
     recipe.add_argument("--start", choices=RECIPES)
-    for name in ("--rate", "--switch", "--clean-share", "--harm", "--protect", "--strict"):
+    for name in ("--rate", "--switch", "--clean-share", "--harm", "--protect", "--strict", "--limit"):
         recipe.add_argument(name, type=float)
     for name in ("--batch", "--size", "--memory"):
         recipe.add_argument(name, type=int)
     args = parser.parse_args()
-    if args.what.endswith("data"):
+    if args.what == "more-data":
+        for name in ("hard2", "static2", "varied", "bass", "crunch", "pauses"):
+            make_data(name)
+    elif args.what.endswith("data"):
         make_data({"data": "audio", "live-data": "live", "hard-data": "hard", "static-data": "static"}[args.what])
     else:
         changes = {k: v for k, v in vars(args).items() if k in Recipe.__annotations__ and v is not None}
