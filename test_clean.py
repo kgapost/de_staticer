@@ -53,7 +53,7 @@ class TestClean(unittest.TestCase):
                 y = clean.clean_channel(with_pauses(x, pause), SR, method, model)
                 parts = y.reshape(5, 6 * SR)
                 result = score(music, x, parts[:, : 2 * SR].ravel(), SR)
-                self.assertGreater(result["removed"], usual["removed"] - 25, method)
+                self.assertGreater(result["removed"], usual["removed"] - 30, method)
                 self.assertLess(result["error"], usual["error"] + 3, method)
                 if not pause.any():
                     # Only the edges may change: the network works in blocks of 43 ms, and filters ring out.

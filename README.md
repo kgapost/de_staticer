@@ -9,14 +9,14 @@ You choose how careful it is. There are three networks, each in a version for fi
 | Model | Used in | Static removed (%) | Error (dB) | Harm to clean music (dB) | Music changed by more than 1 dB, clean / with static |
 |---|---|---|---|---|---|
 | *Do nothing* | | 0 | -19.0 | none | 0% / 0% |
-| **Baseline** | `clean.py -m elaborate` | 65 | -23.1 | -41.3 | 1.45% / 2.77% |
-| **Baseline live** | Plugin, Neural normal | 60 | -23.2 | -43.1 | 1.83% / 3.23% |
-| **Gentle** | part of `clean.py -m gentle` | 48 | -21.5 | -63.6 | 0.25% / 0.69% |
-| **Gentle live** | Plugin, Neural gentle | 44 | -21.2 | -61.0 | 0.27% / 0.64% |
+| **Baseline** | `clean.py -m elaborate` | 66 | -23.7 | -42.9 | 0.83% / 2.45% |
+| **Baseline live** | Plugin, Neural normal | 61 | -23.1 | -43.9 | 2.05% / 3.45% |
+| **Gentle** | part of `clean.py -m gentle` | 48 | -21.5 | -63.4 | 0.17% / 0.59% |
+| **Gentle live** | Plugin, Neural gentle | 43 | -21.0 | -63.0 | 0.31% / 0.66% |
 | **Gentler** | `clean.py -m gentler` | 34 | -20.6 | -70.6 | 0.00% / 0.17% |
 | **Gentler live** | Plugin, Neural gentler | 29 | -20.2 | -68.9 | 0.00% / 0.18% |
-| *Still peaks + baseline* | `clean.py` (the default) | 72 | -23.7 | -36.4 | 2.35% / 3.75% |
-| *Still peaks + gentle* | `clean.py -m gentle` | 60 | -23.9 | -56.1 | 1.14% / 1.98% |
+| *Still peaks + baseline* | `clean.py` (the default) | 73 | -24.5 | -38.6 | 1.73% / 3.11% |
+| *Still peaks + gentle* | `clean.py -m gentle` | 60 | -24.0 | -56.6 | 1.07% / 1.93% |
 
 - **Static removed:** how much of it can no longer be heard above the music. Higher is better.
 - **Error:** everything that differs from the clean audio. Lower is better.
@@ -67,13 +67,15 @@ The two "as" buttons are saved and rendered, unlike Delta. The window says when 
 
 | | Static removed | Resonances removed | Music lost | Error | Harm to clean music |
 |---|---|---|---|---|---|
-| Live | 60% | 57% | 1.2 dB | -23.2 dB | -43.1 dB |
-| Live, emphasis +6 dB everywhere | 73% | 72% | 2.9 dB | -22.8 dB | -39.0 dB |
-| Live, emphasis -6 dB everywhere | 35% | 33% | 0.7 dB | -22.4 dB | -48.6 dB |
-| Live, fill drive 50% | 56% | 50% | 1.0 dB | -23.2 dB | -44.2 dB |
+| Live | 61% | 57% | 1.2 dB | -23.1 dB | -43.9 dB |
+| Live, emphasis +6 dB everywhere | 73% | 71% | 2.8 dB | -22.8 dB | -39.9 dB |
+| Live, emphasis -6 dB everywhere | 36% | 33% | 0.7 dB | -22.3 dB | -49.3 dB |
+| Live, fill drive 50% | 57% | 50% | 0.9 dB | -23.1 dB | -44.9 dB |
 | Frozen | 36% | 66% | 1.0 dB | -21.7 dB | -49.5 dB |
 | Frozen, emphasis +6 dB everywhere | 45% | 83% | 2.3 dB | -21.4 dB | -44.0 dB |
 | Frozen, fill drive 50% | 33% | 57% | 0.8 dB | -21.6 dB | -51.2 dB |
+
+The three frozen rows were measured with the Normal network from before 1 January 2027. In Python, the new one removes at most 3 points less or more there.
 
 **The methods without a network** look at 848 small frequency bands (23 Hz each) over the last 8 seconds. They skip everything below the pause threshold, and need 2 to 4 seconds of music before they start:
 
@@ -88,15 +90,15 @@ Bands that are 70 dB quieter than the music are ignored in Variance and Covarian
 | Mode | Static removed | Constant tones | Resonances | Music lost | Error | Harm to clean music | Clean bass changed by more than 1 dB |
 |---|---|---|---|---|---|---|---|
 | *Do nothing* | 0% | 0% | 0% | 0.4 dB | -19.0 dB | none | 0% |
-| Neural normal | 68% | 66% | 69% | 1.4 dB | -24.6 dB | -45.6 dB | 14.3% |
-| Neural gentle | 51% | 57% | 29% | 0.7 dB | -21.9 dB | -64.8 dB | 3.8% |
+| Neural normal | 69% | 68% | 70% | 1.4 dB | -24.5 dB | -47.5 dB | 2.8% |
+| Neural gentle | 52% | 60% | 29% | 0.6 dB | -21.8 dB | -69.3 dB | 0.7% |
 | Neural gentler | 37% | 47% | 15% | 0.5 dB | -20.8 dB | -72.5 dB | 0.01% |
 | *Neural gentler, before 31 December 2026* | 39% | 47% | 14% | 0.5 dB | -20.9 dB | -70.7 dB | 0.5% |
 | Peaks | 29% | 19% | 28% | 1.9 dB | -18.6 dB | -55.7 dB | 0.7% |
 | Variance | 19% | 24% | 3% | 1.2 dB | -18.9 dB | -72.0 dB | 9.7% |
 | Covariance | 21% | 30% | 2% | 1.4 dB | -18.3 dB | -50.5 dB | 9.4% |
 
-The last column comes from 24 other pieces with bass, 16 seconds each. Do not use Variance and Covariance on bass: its long, even notes look like static to them.
+The last column comes from 24 other pieces with bass, 16 seconds each. Normal and Gentle were measured on another 24 pieces of the same kind. Do not use Variance and Covariance on bass: its long, even notes look like static to them.
 
 So the networks are clearly better here. The other three need only 0.5 to 3% of a core. Peaks finds resonances in dense, distorted sounds. In a single melody it hardly finds any, because every harmonic stands out there. Variance and Covariance do not find resonances, because these get louder and quieter with the music.
 
@@ -208,9 +210,9 @@ Averages over 24 test files with a problem. "Harm to clean music" comes from 6 m
 | Still peaks (method 1) | 46 | 0.3 | -23.7 | -87.2 | 2.24 s | Partly: the cuts have no delay, but it must listen to the music first |
 | EEMD, remove the still layer | 1 | 1.8 | -12.3 | -39.8 | 57 s | No, 6x too slow |
 | EEMD, wow and flutter on the still layer | -7 | 1.1 | -10.9 | -39.8 | 57 s | No, 6x too slow |
-| Elaborate neural network | 65 | 1.4 | -23.1 | -41.3 | 2.01 s | Yes, about 43 ms delay |
-| Still peaks, then the elaborate network | 72 | 0.8 | -23.7 | -36.4 | 4.20 s | Partly, like still peaks, plus the delay of the network |
-| Still peaks, then the gentle network | 60 | 0.4 | -23.9 | -56.1 | 4.23 s | Partly, like still peaks, plus the delay of the network |
+| Elaborate neural network | 66 | 1.3 | -23.7 | -42.9 | 1.96 s | Yes, about 43 ms delay |
+| Still peaks, then the elaborate network | 73 | 0.8 | -24.5 | -38.6 | 4.05 s | Partly, like still peaks, plus the delay of the network |
+| Still peaks, then the gentle network | 60 | 0.4 | -24.0 | -56.6 | 4.08 s | Partly, like still peaks, plus the delay of the network |
 | Gentler neural network | 34 | 0.4 | -20.6 | -70.6 | 1.85 s | Yes, about 43 ms delay |
 
 Static removed (%) / error (dB) for each kind of problem:
@@ -222,9 +224,9 @@ Static removed (%) / error (dB) for each kind of problem:
 | Still peaks (method 1) | 61 / -38.7 | 34 / -25.4 | 25 / -12.6 | 63 / -18.1 |
 | EEMD, remove the still layer | 2 / -12.8 | -4 / -15.5 | -0 / -9.6 | 5 / -11.2 |
 | EEMD, wow and flutter on the still layer | -10 / -10.2 | -8 / -14.8 | -0 / -9.6 | -9 / -8.9 |
-| Elaborate neural network | 65 / -29.9 | 66 / -27.9 | 57 / -15.8 | 71 / -18.9 |
-| Still peaks, then the elaborate network | 77 / -31.2 | 69 / -26.1 | 59 / -17.3 | 83 / -20.1 |
-| Still peaks, then the gentle network | 72 / -37.3 | 62 / -27.1 | 31 / -12.9 | 74 / -18.5 |
+| Elaborate neural network | 67 / -30.4 | 66 / -28.7 | 60 / -16.9 | 71 / -19.0 |
+| Still peaks, then the elaborate network | 79 / -32.8 | 68 / -27.0 | 62 / -18.2 | 81 / -20.2 |
+| Still peaks, then the gentle network | 74 / -37.1 | 61 / -26.9 | 34 / -13.3 | 73 / -18.5 |
 | Gentler neural network | 43 / -29.0 | 34 / -26.5 | 14 / -11.0 | 43 / -16.0 |
 <!-- results:end -->
 
@@ -235,23 +237,23 @@ A plugin cannot know the loudness of the whole file, so it follows the loudness.
 | | Static removed (%) | Error (dB) | Harm to clean music (dB) |
 |---|---|---|---|
 | Do nothing | 0 | -18.7 | none |
-| Normal | 64 | -23.4 | -42.9 |
-| Gentle | 46 | -20.7 | -58.5 |
+| Normal | 63 | -23.4 | -44.7 |
+| Gentle | 45 | -20.6 | -61.7 |
 | Gentler | 31 | -19.8 | -68.1 |
-| Normal, 2 minutes, other music every 10 seconds | 60 | -22.1 | -39.5 |
-| Gentle, 2 minutes, other music every 10 seconds | 42 | -19.9 | -57.6 |
+| Normal, 2 minutes, other music every 10 seconds | 60 | -22.2 | -39.5 |
+| Gentle, 2 minutes, other music every 10 seconds | 40 | -19.8 | -59.2 |
 | Gentler, 2 minutes, other music every 10 seconds | 25 | -19.0 | -63.8 |
 
 Static removed (%) for each kind, normal / subtle static, on 24 new files each:
 
 | Kind of static | Normal | Gentle | Gentler |
 |---|---|---|---|
-| Tones, 25 to 150 Hz | 50 / 40 | 37 / 35 | 22 / 19 |
-| Tones, 150 Hz to 9 kHz | 62 / 63 | 57 / 54 | 43 / 38 |
-| Tones, 9 to 20 kHz | 91 / 97 | 84 / 95 | 82 / 91 |
-| Narrow bands | 52 / 17 | 29 / 8 | 10 / 1 |
-| Wide bands | 31 / 15 | 8 / 5 | 3 / 1 |
-| Noise | 58 / 41 | 55 / 32 | 25 / 10 |
+| Tones, 25 to 150 Hz | 50 / 42 | 38 / 35 | 22 / 19 |
+| Tones, 150 Hz to 9 kHz | 62 / 63 | 57 / 49 | 43 / 38 |
+| Tones, 9 to 20 kHz | 95 / 98 | 92 / 96 | 82 / 91 |
+| Narrow bands | 51 / 15 | 27 / 6 | 10 / 1 |
+| Wide bands | 30 / 14 | 8 / 4 | 3 / 1 |
+| Noise | 58 / 38 | 53 / 29 | 25 / 10 |
 
 ### What we learnt
 
@@ -264,14 +266,14 @@ Static removed (%) for each kind, normal / subtle static, on 24 new files each:
 - **Subtle static is a trap.** `combined` does more damage there than the static it removes. Use `gentle`.
 - **Bands stay difficult.** A boosted band looks like the normal colour of an amp. More training audio did not help.
 - **Pauses need their own rule.** The networks used to forget the static in a long pause, and then cut the music. Now they go back to what they knew before the pause. Noise before the first note is forgotten too.
-- **More kinds of music protect better than a bigger network.** The first gentler networks damaged electric bass, because no training audio had any. With bass, cleaner guitars and more varied amps in the training, they hardly touch it. A network with twice as many numbers was no better overall, and needs twice the processor power.
+- **More kinds of music protect better than a bigger network.** The first networks damaged electric bass, because no training audio had any. With bass, cleaner guitars and more varied amps in the training, the gentler ones hardly touch it, and the others damage it 4 to 5 times less often. A network with twice as many numbers was no better overall, and needs twice the processor power.
 - **Smaller networks are not enough.** A simpler one without a memory removed 57%, but its error was no lower than doing nothing. The last version with it is commit `df461d1`.
 - **EEMD does not work here.** Its layers are an octave wide, so the static and the notes stay together.
 
 ### Known limits
 
 - **Real songs:** on 6 of them, every network made the difference from the clean version bigger on average. The gentler ones were the least harmful. See step 5 of [Continue on another PC](#continue-on-another-pc).
-- **Bass:** use Gentler. The other networks have never learnt from bass and damage it. So do Variance and Covariance. Normal changes clean bass by more than 1 dB in about 18% of the moments.
+- **Bass:** Gentler is the safest. Normal changes clean bass by more than 1 dB in about 4% of the moments, and Gentle in about 1%, sometimes by 20 dB or more. Do not use Variance and Covariance on bass.
 - The gentler networks can still fail: in one of 24 clean pieces with unusual amps, they changed the music by about 40 dB for a moment.
 - All training and test sound is made by code. A user says the plugin works quite well on real material, but there has been no careful listening test.
 - Still peaks needs several seconds with different notes. It ignores resonances below 500 Hz and expects tones that never change their pitch.
@@ -303,13 +305,21 @@ All commands are for PowerShell, in the folder of the repo.
 
 ### The networks in the plugin
 
-The networks are built into the plugin, so an old VST3 keeps the old ones until you build it again. `gentler.bin` is the one of 31 December 2026, which no longer damages electric bass. Its SHA-256 starts with `1B35C653`. The plugin was built and checked with it on the same day.
+The networks are built into the plugin, so an old VST3 keeps the old ones until you build it again. On 1 January 2027, `network.bin` (Normal) and `gentle.bin` got new networks that damage electric bass far less often. `gentler.bin` is still the one of 31 December 2026. Nothing else in the plugin changed, so keep the version number.
 
-**Another build will probably follow.** Normal and Gentle are being trained with bass now. If the new ones are better, `network.bin` and `gentle.bin` change too. Then:
+**To do now: build the plugin with the new Normal and Gentle networks.** When it is done and checked, change this section.
 
-1. `git pull`, and build as in step 3. Do **not** run `export_weights.py`: the `.bin` files in the repo are ready.
-2. Do steps 4 and 5, and install it (step 6).
-3. Check that the new network is really inside: render the files of step 6 and compare the numbers. For Neural gentler, `lead1_mixed.wav` gives 27% removed and -19.7 dB. The old network gave 51% and -20.7 dB. If you get old numbers, delete `plugin\build` and build again, and check that the DAW does not load another copy of the plugin.
+1. `git pull`, then check the files with `(Get-FileHash plugin\network.bin).Hash` and so on. They must start with:
+
+   | File | SHA-256 |
+   |---|---|
+   | `network.bin` | `B8484002` |
+   | `gentle.bin` | `10C9CFA1` |
+   | `gentler.bin` | `1B35C653` |
+
+2. Build as in step 3. Do **not** run `export_weights.py`: the `.bin` files in the repo are ready.
+3. Do steps 4 and 5, and install it (step 6).
+4. Check that the new networks are really inside: render `riff1_steady.wav` as in step 6. The new Normal removes 66% (the old one 56%), and the new Gentle 57% (the old one 45%). If you get old numbers, delete `plugin\build` and build again, and check that the DAW does not load another copy of the plugin.
 
 ### Step 1: install the tools
 
@@ -360,11 +370,11 @@ cmd /c "setup.bat < nul"
 
 | Line in the output | Expected | Must be |
 |---|---|---|
-| 1. Difference between C++ and Python | about -121 dB | below -80 dB |
-| 2. C++, follows the loudness | 60% removed, error -23.2, harm -43.1 | about the same |
-| 3. Minutes 5 to 10 | 59% removed, error -22.0, harm -41.7 | about the same |
+| 1. Difference between C++ and Python | about -125 dB | below -80 dB |
+| 2. C++, follows the loudness | 61% removed, error -23.1, harm -43.9 | about the same |
+| 3. Minutes 5 to 10 | 58% removed, error -21.9, harm -43.8 | about the same |
 | 3. Load for one channel | 7 to 14% on average | clearly below 50% |
-| 4. At 96 kHz: difference from 48 kHz | -77 dB | below -60 dB |
+| 4. At 96 kHz: difference from 48 kHz | -80 dB | below -60 dB |
 | 4. Change above 20 kHz | -121 dB | below -70 dB |
 | 5. Peaks / Variance / Covariance | 29 / 19 / 21% removed | about the same |
 
@@ -406,9 +416,9 @@ Close the DAW and copy the whole folder `De-Staticer.vst3` to `C:\Program Files\
 
 | File | Neural normal | Neural gentle | Neural gentler |
 |---|---|---|---|
-| `riff1_steady.wav` | 56% / -39.1 dB | 45% / -40.0 dB | 34% / -39.7 dB |
-| `lead1_mixed.wav` | 67% / -23.1 dB | 61% / -21.3 dB | 27% / -19.7 dB |
-| `chords2_clean.wav` | - / -44.3 dB | - / -58.1 dB | - / -69.6 dB |
+| `riff1_steady.wav` | 66% / -39.5 dB | 57% / -40.1 dB | 34% / -39.7 dB |
+| `lead1_mixed.wav` | 69% / -23.2 dB | 59% / -21.0 dB | 27% / -19.7 dB |
+| `chords2_clean.wav` | - / -44.3 dB | - / -59.9 dB | - / -69.6 dB |
 
 ### If something goes wrong
 
@@ -501,6 +511,8 @@ python train.py gentle --minutes 40
 python train.py gentle --minutes 60 --start gentle --data live hard static static
 python train.py gentler --minutes 50
 python train.py gentler --minutes 180 --start gentler --rate 0.0005 --data live live live hard hard hard2 static static2 varied varied bass bass crunch
+python train.py elaborate --minutes 120 --start elaborate --rate 0.0005 --data live live live hard hard hard2 static static2 varied varied bass bass crunch --clip 12 --switch 0.25 --clean-share 0.1 --protect 0.1
+python train.py gentle --minutes 120 --start gentle --rate 0.0005 --data live live live hard hard hard2 static static2 varied varied bass bass crunch
 ```
 
 The networks for the plugin:
@@ -511,6 +523,8 @@ python train.py live --minutes 45 --start live --data live hard --clip 36 --batc
 python train.py live --minutes 75 --start live --data live hard static static --clip 18 --batch 2 --clean-share 0.1 --protect 0.1
 python train.py gentle_live --minutes 45
 python train.py gentler_live --minutes 150
+python train.py live --minutes 120 --start live --rate 0.0005 --data live live live hard hard hard2 static static2 varied varied bass bass crunch pauses --clip 18 --batch 2 --clean-share 0.1 --protect 0.1
+python train.py gentle_live --minutes 120 --start gentle_live --rate 0.0005 --data live live live hard hard hard2 static static2 varied varied bass bass crunch pauses
 python plugin/export_weights.py
 ```
 
@@ -527,11 +541,11 @@ The present networks on 6 of these songs, as the difference from the clean versi
 | | Real songs with static | The same songs, clean |
 |---|---|---|
 | Do nothing | -12.9 dB | no change |
-| `elaborate` | -5.6 dB | -5.9 dB |
-| `gentle` | -10.1 dB | -17.1 dB |
+| `elaborate` | -8.7 dB | -11.0 dB |
+| `gentle` | -10.8 dB | -19.6 dB |
 | `gentler` | -11.6 dB | -25.9 dB |
-| `live` | -6.0 dB | -6.2 dB |
-| `gentle_live` | -9.8 dB | -15.1 dB |
+| `live` | -8.9 dB | -10.7 dB |
+| `gentle_live` | -10.9 dB | -19.2 dB |
 | `gentler_live` | -12.4 dB | -26.7 dB |
 
 To try it with other songs:
@@ -553,5 +567,4 @@ To try it with other songs:
 1. Listen. Compare `still_peaks`, `gentle` and `combined` in `results/`, also on real amp recordings and against soothe.
 2. Improve resonances and bands, the weakest points. This probably needs a bigger network, not more training.
 3. Let a network only *find* the static, and let still peaks remove it.
-4. Train the other networks with the audio from `more-data` too. Only the gentler ones have learnt from bass, cleaner guitars and pauses.
-5. Build the plugin for Mac.
+4. Build the plugin for Mac.
